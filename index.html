@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Proyecto Final - Procesadores Multinúcleo</title>
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      min-height: 100vh;
+      margin: 0;
+      padding: 17px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(155deg, #1000ed 0%, #070085 68%, #04004d 100%);
+      color: #080808;
+      font-family: Tahoma, Arial, sans-serif;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1510px;
+      min-height: 810px;
+      padding: 26px 6.5% 65px;
+      border-radius: 43px;
+      background-color: #fff;
+      box-shadow: 0 3px 18px rgba(0, 0, 0, .10);
+    }
+
+    header { text-align: center; }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(25px, 2.3vw, 39px);
+      line-height: 1.25;
+    }
+
+    h2 {
+      margin: 24px 0 0;
+      font-size: clamp(24px, 2.2vw, 37px);
+      line-height: 1.2;
+    }
+
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      align-items: start;
+      gap: 40px;
+      margin-top: 34px;
+    }
+
+    .viewer { text-align: center; }
+
+    #mandelbrotCanvas {
+      display: block;
+      width: 100%;
+      max-width: 620px;
+      aspect-ratio: 4 / 3;
+      height: auto;
+      margin: 0 auto;
+      background: #000;
+      image-rendering: pixelated;
+    }
+
+    .result {
+      min-height: 32px;
+      margin: 42px 0 0;
+      font-size: clamp(16px, 1.4vw, 22px);
+      line-height: 1.4;
+    }
+
+    .controls {
+      padding-top: 18px;
+      font-size: clamp(17px, 1.35vw, 22px);
+    }
+
+    .controls-title {
+      margin: 0 0 22px;
+      font-size: inherit;
+    }
+
+    .mode-options {
+      display: flex;
+      flex-direction: column;
+      gap: 21px;
+      margin: 0;
+      padding: 0;
+      border: 0;
+    }
+
+    .mode-option {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+      min-height: 53px;
+      cursor: pointer;
+    }
+
+    .mode-option input[type="radio"] {
+      appearance: none;
+      -webkit-appearance: none;
+      flex: 0 0 auto;
+      width: 49px;
+      height: 49px;
+      margin: 0;
+      border: 1px solid #888;
+      border-radius: 50%;
+      background: #f4f4f4;
+      cursor: pointer;
+    }
+
+    .mode-option input[type="radio"]:checked {
+      border: 13px solid #1300ca;
+      background: #fff;
+    }
+
+    .mode-option input[type="radio"]:focus-visible,
+    .iterations input:focus-visible,
+    .btnCalc:focus-visible {
+      outline: 3px solid #488eff;
+      outline-offset: 3px;
+    }
+
+    .iterations {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      margin: 37px 0 30px;
+    }
+
+    .iterations label { white-space: nowrap; }
+
+    .iterations input {
+      width: 195px;
+      max-width: 100%;
+      height: 42px;
+      padding: 5px 10px;
+      border: 1px solid #777;
+      border-radius: 5px;
+      background: #fff;
+      color: #111;
+      font: inherit;
+      font-weight: normal;
+    }
+
+    .action-row { text-align: center; }
+
+    .btnCalc {
+      min-width: 160px;
+      min-height: 67px;
+      padding: 10px 24px;
+      border: 1px solid #999;
+      border-radius: 10px;
+      background: #f2f2f2;
+      color: #080808;
+      font-family: inherit;
+      font-size: 23px;
+      cursor: pointer;
+    }
+
+    .btnCalc:hover { background: #e6e6e6; }
+    .btnCalc:active { transform: translateY(1px); }
+
+    .status {
+      margin: 18px 0 0;
+      min-height: 22px;
+      color: #374151;
+      font-size: 14px;
+      text-align: center;
+      line-height: 1.4;
+    }
+
+    @media (max-width: 1050px) {
+      .container { padding: 28px 5% 50px; min-height: 0; }
+      .workspace { gap: 26px; }
+      .mode-option input[type="radio"] { width: 35px; height: 35px; }
+      .mode-option input[type="radio"]:checked { border-width: 9px; }
+      .mode-option { gap: 10px; }
+    }
+
+    @media (max-width: 760px) {
+      body { padding: 12px; align-items: flex-start; }
+      .container { border-radius: 26px; padding: 25px 20px 38px; }
+      h2 { margin-top: 13px; }
+      .workspace { grid-template-columns: 1fr; gap: 25px; margin-top: 26px; }
+      .controls { padding-top: 0; }
+      .mode-options { gap: 10px; }
+      .result { margin-top: 18px; }
+      .iterations { margin: 25px 0; }
+    }
+  </style>
+</head>
+<body>
+  <article class="container">
+    <header>
+      <h1>Proyecto Final - Procesadores Multinúcleo</h1>
+      <h2>Fractal de Mandelbrot</h2>
+    </header>
+
+    <main class="workspace">
+      <section class="viewer" aria-label="Visualización del fractal">
+        <!-- Resolución REAL: 320 × 240 píxeles. CSS solo la amplía visualmente. -->
+        <canvas id="mandelbrotCanvas" width="320" height="240" aria-label="Área de visualización del fractal de Mandelbrot"></canvas>
+        <p class="result" id="result" aria-live="polite">Tiempo de generación: —</p>
+      </section>
+
+      <section class="controls" aria-label="Configuración">
+        <form id="configForm">
+          <p class="controls-title">Seleccionar modo de operación:</p>
+          <fieldset class="mode-options" aria-label="Modo de procesamiento">
+            <label class="mode-option">
+              <input type="radio" name="mode" value="sequential">
+              <span>Secuencial - RP2040 Core 0</span>
+            </label>
+            <label class="mode-option">
+              <input type="radio" name="mode" value="parallel" checked>
+              <span>Paralelo - RP2040 Core 0 + Core 1</span>
+            </label>
+            <label class="mode-option">
+              <input type="radio" name="mode" value="distributed">
+              <span>Distribuido - RP2040 Core 0 + Core 1 + ESP32</span>
+            </label>
+          </fieldset>
+
+          <div class="iterations">
+            <label for="terms">Límite de iteraciones (Máx 200):</label>
+            <input id="terms" name="iterations" type="number" min="1" max="200" step="1" value="200" required>
+          </div>
+
+          <div class="action-row">
+            <button class="btnCalc" type="submit">Calcular</button>
+          </div>
+          <p id="status" class="status" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+    </main>
+  </article>
+
+  <script>
+    // PRIMER PROTOTIPO: interfaz estática.
+    // Este archivo no calcula Mandelbrot ni hace solicitudes al RP2040 todavía.
+    // Cuando el servidor esté listo, conectar aquí el envío de parámetros y
+    // la recepción de los bloques para dibujarlos sobre mandelbrotCanvas.
+    (function () {
+      var form = document.getElementById('configForm');
+      var iterationsInput = document.getElementById('terms');
+      var status = document.getElementById('status');
+      var canvas = document.getElementById('mandelbrotCanvas');
+      var context = canvas.getContext('2d');
+
+      // Fondo negro inicial (también se establece mediante CSS).
+      if (context) {
+        context.fillStyle = '#000000';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+      }
+
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var iterations = Number(iterationsInput.value);
+        var selected = form.querySelector('input[name="mode"]:checked');
+
+        if (!Number.isInteger(iterations) || iterations < 1 || iterations > 200) {
+          status.textContent = 'Ingresa un número entero entre 1 y 200.';
+          return;
+        }
+
+        var mode = selected ? selected.value : 'parallel';
+        status.textContent = 'Interfaz lista. Modo: ' + mode +
+          '; iteraciones: ' + iterations +
+          '. Falta conectar el cálculo al firmware.';
+
+        // TODO: enviar mode e iterations al endpoint implementado en el ESP32.
+        // TODO: recibir los resultados por bloques y colorear el canvas.
+        // TODO: actualizar #result con el tiempo REAL medido.
+      });
+    }());
+  </script>
+</body>
+</html>
