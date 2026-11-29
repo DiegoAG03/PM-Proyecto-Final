@@ -1,5 +1,5 @@
-"""Servidor HTTP basico para mostrar index.html en ESP32 con MicroPython.
-No necesita RP2040, UART ni RPC.
+"""Servidor HTTP y prueba de Mandelbrot secuencial en ESP32 con MicroPython.
+La RP2040 y UART aun no intervienen.
 """
 
 import network
@@ -55,6 +55,24 @@ def serve_client(client):
     if path == b'/api/pattern':
         print('[HTTP] Solicitud de patrón recibida')
         serveTestPattern(client)
+        return
+
+    if path == b'/api/mandelbrot':
+        # Parametros de la peticion HTTP: /api/mandelbrot?max=200&mode=parallel
+        max_iter = 200
+        try:
+            if b'?' in parts[1]:
+                query = parts[1].split(b'?', 1)[1]
+                for item in query.split(b'&'):
+                    if item.startswith(b'max='):
+                        max_iter = int(item.split(b'=', 1)[1])
+        except (ValueError, IndexError):
+            send_all(client, b'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
+            return
+
+        print('[HTTP] Solicitud Mandelbrot recibida, max_iter:', max_iter)
+        # Aun no se usa "mode": todo el calculo ocurre en ESP32.
+        serveMandelbrot(client, max_iter)
         return
 
     if path not in (b'/', b'/index.html', b'/index.htm'):
@@ -125,6 +143,111 @@ def serveTestPattern(client):
         send_all(client, row)
 
     print('[PATTERN] Patron RGB enviado correctamente')
+
+
+def mandelbrotPixel(cx, cy, max_iter):
+    """
+    Calcula cuántas iteraciones necesita un punto
+    del plano complejo para superar el radio de escape.
+    """
+    zx = 0.0
+    zy = 0.0
+
+    for iteration in range(max_iter):
+        zx2 = zx * zx
+        zy2 = zy * zy
+
+        # Verificar si el punto escapó
+        if zx2 + zy2 > 4.0:
+            return iteration
+
+        # Calcular z(n+1) = z(n)^2 + c
+        new_zx = zx2 - zy2 + cx
+        new_zy = 2.0 * zx * zy + cy
+
+        zx = new_zx
+        zy = new_zy
+
+    # No escapó dentro del límite establecido
+    return max_iter
+
+
+def serveMandelbrot(client, max_iter):
+    """
+    Genera el conjunto de Mandelbrot de 320x240
+    y envía un byte de iteraciones por píxel vía HTTP.
+    """
+    WIDTH  = 320
+    HEIGHT = 240
+
+    # Límites del plano complejo
+    X_MIN = -2.2
+    X_MAX = 1.0
+    Y_MIN = -1.2
+    Y_MAX = 1.2
+
+    # Validar límite de iteraciones
+    if not (1 <= max_iter <= 200):
+        send_all(
+            client,
+            b'HTTP/1.1 400 Bad Request\r\n'
+            b'Connection: close\r\n\r\n'
+        )
+        return
+
+    # Encabezado HTTP: 1 byte por píxel
+    total_bytes = WIDTH * HEIGHT
+
+    header = (
+        'HTTP/1.1 200 OK\r\n'
+        'Content-Type: application/octet-stream\r\n'
+        'Content-Length: {}\r\n'
+        'Cache-Control: no-store\r\n'
+        'Connection: close\r\n'
+        '\r\n'
+    ).format(total_bytes)
+
+    send_all(client, header.encode())
+
+    # Incrementos en el plano complejo
+    dx = (X_MAX - X_MIN) / (WIDTH - 1)
+    dy = (Y_MAX - Y_MIN) / (HEIGHT - 1)
+
+    # Buffer de una fila: 320 bytes
+    row = bytearray(WIDTH)
+
+    start_time = utime.ticks_ms()
+
+    # Recorrer los 240 renglones
+    for y in range(HEIGHT):
+
+        cy = Y_MAX - y * dy
+
+        # Recorrer los 320 píxeles de cada fila
+        for x in range(WIDTH):
+
+            cx = X_MIN + x * dx
+
+            # Calcular las iteraciones de Mandelbrot
+            iterations = mandelbrotPixel(
+                cx, cy, max_iter
+            )
+
+            # Almacenar el resultado en un byte
+            row[x] = iterations
+
+        # Enviar la fila al navegador mediante HTTP
+        send_all(client, row)
+
+    elapsed = utime.ticks_diff(
+        utime.ticks_ms(), start_time
+    )
+
+    print('[MANDELBROT] Imagen enviada')
+    print('[MANDELBROT] Pixeles:', total_bytes)
+    print('[MANDELBROT] Tiempo cálculo + envío:',
+          elapsed, 'ms')
+
 
 def main():
     ap = setup_wifi()

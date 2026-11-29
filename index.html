@@ -223,7 +223,7 @@
       <section class="viewer" aria-label="Visualización del fractal">
         <!-- Resolución REAL: 320 × 240 píxeles. CSS solo la amplía visualmente. -->
         <canvas id="mandelbrotCanvas" width="320" height="240" aria-label="Área de visualización del fractal de Mandelbrot"></canvas>
-        <p class="result" id="result" aria-live="polite">Tiempo de generación: —</p>
+        <p class="result" id="result" aria-live="polite">Tiempo total (HTTP + dibujo): —</p>
       </section>
 
       <section class="controls" aria-label="Configuración">
@@ -260,8 +260,8 @@
   </article>
 
   <script>
-    // Prueba: patrón local en JavaScript al abrir; botón recibe RGB888 del ESP32 por HTTP.
-    // La RP2040 todavía no participa.
+    // Patron local en JavaScript, patron RGB888 del ESP32 y Mandelbrot calculado en ESP32.
+    // La RP2040 todavia no participa.
     (function () {
       var form = document.getElementById('configForm');
       var iterationsInput = document.getElementById('terms');
@@ -349,23 +349,85 @@
       // Al pulsar el botón se utiliza HTTP, no el generador local.
       testButton.addEventListener('click', requestTestPattern);
 
-      // El botón Calcular conserva la validación; aún no envía nada al ESP32.
-      form.addEventListener('submit', function (event) {
-        event.preventDefault();
-        var iterations = Number(iterationsInput.value);
-        var selected = form.querySelector('input[name="mode"]:checked');
+      // Traduce el conteo de iteraciones al degradado azul -> rojo.
+      // Cuando no hay escape dentro de maxIter, el pixel se muestra negro.
+      function iterationToColor(iter, maxIter) {
+        if (iter >= maxIter) return [0, 0, 0];
+        var t = iter / Math.max(1, maxIter - 1);
+        var hue = 240 * (1 - t);
+        var sector = Math.floor(hue / 60);
+        var f = hue / 60 - sector;
+        var rising = Math.round(255 * f);
+        var falling = 255 - rising;
 
-        if (!Number.isInteger(iterations) || iterations < 1 || iterations > 200) {
-          status.textContent = 'Ingresa un número entero entre 1 y 200.';
+        if (sector === 0) return [255, rising, 0];
+        if (sector === 1) return [falling, 255, 0];
+        if (sector === 2) return [0, 255, rising];
+        if (sector === 3) return [0, falling, 255];
+        return [rising, 0, 255];
+      }
+
+      async function requestMandelbrot(maxIter, mode) {
+        if (!context) {
+          status.textContent = 'El navegador no admite Canvas 2D.';
           return;
         }
 
-        var mode = selected ? selected.value : 'parallel';
-        status.textContent = 'Modo: ' + mode + '; iteraciones: ' + iterations +
-          '. Pendiente de integrar Mandelbrot y UART con la RP2040.';
+        var calculateButton = form.querySelector('.btnCalc');
+        calculateButton.disabled = true;
+        testButton.disabled = true;
+        document.getElementById('result').textContent = 'Tiempo total (HTTP + dibujo): calculando...';
+        status.textContent = 'Generando Mandelbrot en el ESP32 con MicroPython...';
+        var start = performance.now();
 
-        // Futuro: enviar mode/iterations al ESP32 y recibir bloques del RP2040.
-        // El resultado "Tiempo de generación" permanece vacío para no inventar métricas.
+        try {
+          // "mode" se envia para compatibilidad futura, pero el ESP32 todavia
+          // genera Mandelbrot secuencialmente, sin RP2040 ni multiproceso.
+          var uri = '/api/mandelbrot?max=' + encodeURIComponent(maxIter) +
+                    '&mode=' + encodeURIComponent(mode);
+          var response = await fetch(uri, { cache: 'no-store' });
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          var iterations = new Uint8Array(await response.arrayBuffer());
+          var expected = canvas.width * canvas.height;
+          if (iterations.length !== expected) {
+            throw new Error('Recibidos ' + iterations.length + ' bytes, esperados ' + expected);
+          }
+
+          var image = context.createImageData(canvas.width, canvas.height);
+          for (var i = 0, j = 0; i < iterations.length; i++, j += 4) {
+            var rgb = iterationToColor(iterations[i], maxIter);
+            image.data[j] = rgb[0];
+            image.data[j + 1] = rgb[1];
+            image.data[j + 2] = rgb[2];
+            image.data[j + 3] = 255;
+          }
+          context.putImageData(image, 0, 0);
+          var elapsed = Math.round(performance.now() - start);
+          document.getElementById('result').textContent =
+            'Tiempo total (HTTP + dibujo): ' + elapsed + ' ms';
+          status.textContent = 'Mandelbrot REAL recibido del ESP32: ' +
+            iterations.length + ' valores, limite ' + maxIter +
+            '. Modo ' + mode + ' (aun no implementado).';
+        } catch (error) {
+          status.textContent = 'Error al solicitar Mandelbrot: ' + error.message;
+          document.getElementById('result').textContent =
+            'Tiempo total (HTTP + dibujo): —';
+          console.error(error);
+        } finally {
+          calculateButton.disabled = false;
+          testButton.disabled = false;
+        }
+      }
+
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var maxIter = Number(iterationsInput.value);
+        if (!Number.isInteger(maxIter) || maxIter < 1 || maxIter > 200) {
+          status.textContent = 'Ingresa un numero entero entre 1 y 200.';
+          return;
+        }
+        var selected = form.querySelector('input[name="mode"]:checked');
+        requestMandelbrot(maxIter, selected ? selected.value : 'parallel');
       });
     }());
   </script>
