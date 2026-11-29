@@ -11,7 +11,6 @@ SSID = 'ESP32 - DAG'
 PASSWORD = '12345678'
 IP_ADDRESS = '192.168.1.1'
 
-
 def setup_wifi():
     ap = network.WLAN(network.AP_IF)
     ap.active(False)
@@ -30,14 +29,12 @@ def setup_wifi():
     print('Abrir en el navegador: http://%s/' % ap.ifconfig()[0])
     return ap
 
-
 def send_all(client, data):
     while data:
         written = client.send(data)
         if not written:
             raise OSError('Conexion cerrada durante el envio')
         data = data[written:]
-
 
 def serve_client(client):
     request = client.recv(1024)
@@ -53,6 +50,12 @@ def serve_client(client):
         return
 
     path = parts[1].split(b'?', 1)[0]
+    
+    # Solicitud para generar el patrón RGB
+    if path == b'/api/pattern':
+        print('[HTTP] Solicitud de patrón recibida')
+        serveTestPattern(client)
+        return
 
     if path not in (b'/', b'/index.html', b'/index.htm'):
         send_all(client, b'HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n404 Not Found')
@@ -76,6 +79,52 @@ def serve_client(client):
                 break
             send_all(client, chunk)
 
+def serveTestPattern(client):
+    """
+    Genera un patrón RGB888 de 320x240 píxeles
+    y transmite los datos mediante HTTP.
+    """
+
+    WIDTH = 320
+    HEIGHT = 240
+    CHANNELS = 3
+
+    # Cantidad total de bytes
+    total_bytes = WIDTH * HEIGHT * CHANNELS
+
+    # Encabezado HTTP
+    header = (
+        'HTTP/1.1 200 OK\r\n'
+        'Content-Type: application/octet-stream\r\n'
+        'Content-Length: {}\r\n'
+        'Cache-Control: no-store\r\n'
+        'Connection: close\r\n'
+        '\r\n'
+    ).format(total_bytes)
+
+    send_all(client, header.encode())
+
+    # Buffer de una fila RGB888
+    row = bytearray(WIDTH * CHANNELS)
+
+    # Generación del patrón
+    for y in range(HEIGHT):
+
+        green = (y * 255) // (HEIGHT - 1)
+        for x in range(WIDTH):
+            
+            index = x * CHANNELS
+            red = (x * 255) // (WIDTH - 1)
+            blue = 150
+
+            row[index]     = red
+            row[index + 1] = green
+            row[index + 2] = blue
+
+        # Transmitir la fila completa
+        send_all(client, row)
+
+    print('[PATTERN] Patron RGB enviado correctamente')
 
 def main():
     ap = setup_wifi()

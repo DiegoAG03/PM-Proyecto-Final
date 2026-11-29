@@ -146,7 +146,26 @@
       font-weight: normal;
     }
 
-    .action-row { text-align: center; }
+    /* Botones para el prototipo: cálculo futuro y patrón recibido por HTTP */
+    .action-row {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .btnTest {
+      min-height: 67px;
+      padding: 10px 20px;
+      border: 1px solid #777;
+      border-radius: 10px;
+      background: #e8efff;
+      color: #080808;
+      font-family: inherit;
+      font-size: 19px;
+      cursor: pointer;
+    }
+    .btnTest:hover { background: #d9e5ff; }
 
     .btnCalc {
       min-width: 160px;
@@ -232,6 +251,7 @@
 
           <div class="action-row">
             <button class="btnCalc" type="submit">Calcular</button>
+            <button class="btnTest" id="btnTest" type="button">Mostrar patrón</button>
           </div>
           <p id="status" class="status" role="status" aria-live="polite"></p>
         </form>
@@ -240,23 +260,96 @@
   </article>
 
   <script>
-    // PRIMER PROTOTIPO: interfaz estática.
-    // Este archivo no calcula Mandelbrot ni hace solicitudes al RP2040 todavía.
-    // Cuando el servidor esté listo, conectar aquí el envío de parámetros y
-    // la recepción de los bloques para dibujarlos sobre mandelbrotCanvas.
+    // Prueba: patrón local en JavaScript al abrir; botón recibe RGB888 del ESP32 por HTTP.
+    // La RP2040 todavía no participa.
     (function () {
       var form = document.getElementById('configForm');
       var iterationsInput = document.getElementById('terms');
       var status = document.getElementById('status');
       var canvas = document.getElementById('mandelbrotCanvas');
       var context = canvas.getContext('2d');
+      var testButton = document.getElementById('btnTest');
 
-      // Fondo negro inicial (también se establece mediante CSS).
-      if (context) {
-        context.fillStyle = '#000000';
-        context.fillRect(0, 0, canvas.width, canvas.height);
+      // Dibuja un degradado de prueba de 320 x 240 píxeles.
+      // R crece de izquierda a derecha, G de arriba hacia abajo, B es fijo.
+      function testCanvas() {
+        if (!context) {
+          status.textContent = 'El navegador no admite Canvas 2D.';
+          return;
+        }
+
+        var width = canvas.width;   // 320
+        var height = canvas.height; // 240
+        var image = context.createImageData(width, height);
+
+        for (var y = 0; y < height; y++) {
+          for (var x = 0; x < width; x++) {
+            var index = (y * width + x) * 4;
+            image.data[index]     = Math.round(x * 255 / (width - 1));
+            image.data[index + 1] = Math.round(y * 255 / (height - 1));
+            image.data[index + 2] = 150;
+            image.data[index + 3] = 255;
+          }
+        }
+
+        context.putImageData(image, 0, 0);
+        status.textContent = 'Patrón de prueba generado con JavaScript en el navegador (320 × 240).';
       }
 
+      // Dibuja el patrón automáticamente cada vez que se carga la página.
+      testCanvas();
+
+      // Solicita al ESP32 el patrón RGB888 y lo dibuja en el Canvas.
+      // El ESP32 calcula los bytes; el navegador únicamente los interpreta.
+      async function requestTestPattern() {
+        if (!context) {
+          status.textContent = 'El navegador no admite Canvas 2D.';
+          return;
+        }
+
+        testButton.disabled = true;
+        status.textContent = 'Solicitando patrón RGB al ESP32...';
+
+        try {
+          var response = await fetch('/api/pattern', { cache: 'no-store' });
+          if (!response.ok) {
+            throw new Error('HTTP ' + response.status);
+          }
+
+          var buffer = await response.arrayBuffer();
+          var pixels = new Uint8Array(buffer);
+          var width = canvas.width;
+          var height = canvas.height;
+          var expected = width * height * 3;
+
+          if (pixels.length !== expected) {
+            throw new Error('Se recibieron ' + pixels.length +
+                            ' bytes; se esperaban ' + expected);
+          }
+
+          var image = context.createImageData(width, height);
+          for (var i = 0, j = 0; i < pixels.length; i += 3, j += 4) {
+            image.data[j]     = pixels[i];
+            image.data[j + 1] = pixels[i + 1];
+            image.data[j + 2] = pixels[i + 2];
+            image.data[j + 3] = 255;
+          }
+
+          context.putImageData(image, 0, 0);
+          status.textContent = 'Patrón recibido del ESP32 por HTTP: ' +
+                               pixels.length + ' bytes RGB888 (320 × 240).';
+        } catch (error) {
+          status.textContent = 'Error al recibir el patrón del ESP32: ' + error.message;
+          console.error(error);
+        } finally {
+          testButton.disabled = false;
+        }
+      }
+
+      // Al pulsar el botón se utiliza HTTP, no el generador local.
+      testButton.addEventListener('click', requestTestPattern);
+
+      // El botón Calcular conserva la validación; aún no envía nada al ESP32.
       form.addEventListener('submit', function (event) {
         event.preventDefault();
         var iterations = Number(iterationsInput.value);
@@ -268,13 +361,11 @@
         }
 
         var mode = selected ? selected.value : 'parallel';
-        status.textContent = 'Interfaz lista. Modo: ' + mode +
-          '; iteraciones: ' + iterations +
-          '. Falta conectar el cálculo al firmware.';
+        status.textContent = 'Modo: ' + mode + '; iteraciones: ' + iterations +
+          '. Pendiente de integrar Mandelbrot y UART con la RP2040.';
 
-        // TODO: enviar mode e iterations al endpoint implementado en el ESP32.
-        // TODO: recibir los resultados por bloques y colorear el canvas.
-        // TODO: actualizar #result con el tiempo REAL medido.
+        // Futuro: enviar mode/iterations al ESP32 y recibir bloques del RP2040.
+        // El resultado "Tiempo de generación" permanece vacío para no inventar métricas.
       });
     }());
   </script>
