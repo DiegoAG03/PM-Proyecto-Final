@@ -7,112 +7,146 @@
   <style>
     * { box-sizing: border-box; }
 
+    :root {
+      color-scheme: dark;
+      --white: #f7f7f7;
+      --muted: #c3c5cb;
+    }
+
     body {
       min-height: 100vh;
       margin: 0;
-      padding: 17px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: linear-gradient(155deg, #1000ed 0%, #070085 68%, #04004d 100%);
-      color: #080808;
-      font-family: Tahoma, Arial, sans-serif;
+      padding: 18px 30px 42px;
+      background: linear-gradient(180deg, #363636 0%, #292929 33%, #171717 65%, #050505 100%);
+      background-attachment: fixed;
+      color: var(--white);
+      font-family: Arial, Helvetica, sans-serif;
     }
 
     .container {
       width: 100%;
-      max-width: 1510px;
-      min-height: 810px;
-      padding: 26px 6.5% 65px;
-      border-radius: 43px;
-      background-color: #fff;
-      box-shadow: 0 3px 18px rgba(0, 0, 0, .10);
+      max-width: 1490px;
+      margin: 0 auto;
     }
 
     header { text-align: center; }
 
     h1 {
       margin: 0;
-      font-size: clamp(25px, 2.3vw, 39px);
-      line-height: 1.25;
+      font-size: clamp(27px, 2.6vw, 43px);
+      line-height: 1.22;
+      font-weight: 700;
     }
 
     h2 {
-      margin: 24px 0 0;
-      font-size: clamp(24px, 2.2vw, 37px);
-      line-height: 1.2;
+      margin: 25px 0 0;
+      font-size: clamp(26px, 2.4vw, 40px);
+      line-height: 1.22;
+      font-weight: 700;
     }
 
     .workspace {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1.27fr) minmax(0, 0.94fr);
       align-items: start;
-      gap: 40px;
-      margin-top: 34px;
+      gap: 26px;
+      margin-top: 40px;
     }
 
-    .viewer { text-align: center; }
+    .viewer {
+      min-width: 0;
+      text-align: center;
+    }
 
     #mandelbrotCanvas {
       display: block;
       width: 100%;
-      max-width: 620px;
-      aspect-ratio: 4 / 3;
+      max-width: 800px;
       height: auto;
+      aspect-ratio: 4 / 3;
       margin: 0 auto;
       background: #000;
       image-rendering: pixelated;
     }
 
-    .result {
-      min-height: 32px;
-      margin: 26px 0 0;
-      font-size: clamp(16px, 1.4vw, 22px);
-      line-height: 1.4;
-    }
-
-    /* Metricas: calculo de cada trabajador vs. duracion extremo a extremo. */
+    /* Las tres métricas de cálculo se muestran bajo el Canvas. */
     .metrics {
       width: 100%;
-      max-width: 620px;
-      margin: 12px auto 0;
-      padding: 13px 18px;
-      border: 1px solid #e0e5f0;
-      border-radius: 12px;
-      background: #f8faff;
-      text-align: left;
-      font-size: clamp(13px, 1vw, 16px);
+      max-width: 800px;
+      margin: 25px auto 0;
+      text-align: center;
     }
-    .metrics dl { margin: 0; }
-    .metrics .metric {
+
+    .compute-times {
       display: flex;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 4px 0;
+      justify-content: center;
+      align-items: baseline;
+      flex-wrap: wrap;
+      column-gap: 13px;
+      row-gap: 10px;
+      margin: 0;
+      font-size: clamp(14px, 1.12vw, 19px);
+      line-height: 1.5;
     }
-    .metrics dt { margin: 0; color: #344054; }
-    .metrics dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: bold; }
+
+    .compute-times .metric {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 5px;
+      white-space: nowrap;
+    }
+
+    .compute-times dt,
+    .compute-times dd { margin: 0; }
+
+    .compute-times dd,
+    .totals strong { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+    .compute-times .metric:not(:last-child)::after {
+      content: '|';
+      margin-left: 13px;
+      color: #a9a9a9;
+      font-weight: 400;
+    }
+
+    .totals {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 24px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+      font-size: clamp(13px, 1vw, 16px);
+      color: #e1e1e1;
+      line-height: 1.5;
+    }
+
+    .totals .total-item { white-space: nowrap; }
+    #timeRp2040 { margin-left: 4px; }
+    #result { margin: 0; }
+
     .metrics-note {
-      margin: 9px 0 0;
-      color: #667085;
+      margin: 12px 0 0;
+      color: #b5b5b5;
       font-size: 12px;
       line-height: 1.4;
     }
 
     .controls {
-      padding-top: 18px;
-      font-size: clamp(17px, 1.35vw, 22px);
+      min-width: 0;
+      padding-top: 16px;
+      font-size: clamp(18px, 1.5vw, 25px);
     }
 
     .controls-title {
-      margin: 0 0 22px;
+      margin: 0 0 19px;
       font-size: inherit;
     }
 
     .mode-options {
       display: flex;
       flex-direction: column;
-      gap: 21px;
+      gap: 22px;
       margin: 0;
       padding: 0;
       border: 0;
@@ -122,109 +156,118 @@
       display: flex;
       align-items: center;
       gap: 13px;
-      min-height: 53px;
+      min-height: 56px;
       cursor: pointer;
     }
 
+    /* Blanco sin seleccionar; azul claro sólido al seleccionar, sin animaciones. */
     .mode-option input[type="radio"] {
       appearance: none;
       -webkit-appearance: none;
       flex: 0 0 auto;
-      width: 49px;
-      height: 49px;
+      width: 52px;
+      height: 52px;
       margin: 0;
-      border: 1px solid #888;
+      border: 2px solid #b7b7b7;
       border-radius: 50%;
-      background: #f4f4f4;
+      background: #ffffff;
       cursor: pointer;
+      transition: none;
     }
 
     .mode-option input[type="radio"]:checked {
-      border: 13px solid #1300ca;
-      background: #fff;
+      background: #dceaff;
+      border-color: #a9c4ef;
     }
 
     .mode-option input[type="radio"]:focus-visible,
     .iterations input:focus-visible,
     .btnCalc:focus-visible {
-      outline: 3px solid #488eff;
-      outline-offset: 3px;
+      outline: 3px solid #9fc6ff;
+      outline-offset: 4px;
     }
 
     .iterations {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 14px;
-      margin: 37px 0 30px;
+      gap: 19px;
+      margin: 39px 0 33px;
     }
 
     .iterations label { white-space: nowrap; }
-
     .iterations input {
-      width: 195px;
+      width: 205px;
       max-width: 100%;
-      height: 42px;
-      padding: 5px 10px;
-      border: 1px solid #777;
-      border-radius: 5px;
+      height: 44px;
+      padding: 6px 12px;
+      border: 1px solid #c9c9c9;
+      border-radius: 6px;
       background: #fff;
       color: #111;
       font: inherit;
       font-weight: normal;
+      color-scheme: light;
     }
 
-    /* Control principal de cálculo */
     .action-row {
       display: flex;
       justify-content: center;
-      flex-wrap: wrap;
-      gap: 12px;
     }
 
-
     .btnCalc {
-      min-width: 160px;
-      min-height: 67px;
-      padding: 10px 24px;
-      border: 1px solid #999;
+      min-width: 166px;
+      min-height: 70px;
+      padding: 10px 28px;
+      border: 1px solid #aaa;
       border-radius: 10px;
-      background: #f2f2f2;
-      color: #080808;
+      background: #f6f6f6;
+      color: #111;
       font-family: inherit;
-      font-size: 23px;
+      font-size: 24px;
       cursor: pointer;
     }
 
-    .btnCalc:hover { background: #e6e6e6; }
+    .btnCalc:hover { background: #e4e4e4; }
     .btnCalc:active { transform: translateY(1px); }
+    .btnCalc:disabled { opacity: 0.7; cursor: progress; }
 
     .status {
-      margin: 18px 0 0;
-      min-height: 22px;
-      color: #374151;
+      margin: 20px auto 0;
+      min-height: 26px;
+      max-width: 600px;
+      color: #c4c5c9;
       font-size: 14px;
       text-align: center;
-      line-height: 1.4;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
     }
 
-    @media (max-width: 1050px) {
-      .container { padding: 28px 5% 50px; min-height: 0; }
+    @media (max-width: 1160px) {
+      body { padding: 22px 24px 38px; }
       .workspace { gap: 26px; }
-      .mode-option input[type="radio"] { width: 35px; height: 35px; }
-      .mode-option input[type="radio"]:checked { border-width: 9px; }
-      .mode-option { gap: 10px; }
+      .mode-option { gap: 11px; }
+      .mode-option input[type="radio"] { width: 40px; height: 40px; }
+      .iterations { gap: 12px; }
     }
 
-    @media (max-width: 760px) {
-      body { padding: 12px; align-items: flex-start; }
-      .container { border-radius: 26px; padding: 25px 20px 38px; }
-      h2 { margin-top: 13px; }
-      .workspace { grid-template-columns: 1fr; gap: 25px; margin-top: 26px; }
-      .controls { padding-top: 0; }
-      .mode-options { gap: 10px; }
-      .result { margin-top: 18px; }
-      .iterations { margin: 25px 0; }
+    @media (max-width: 820px) {
+      body { padding: 22px 18px 42px; }
+      h2 { margin-top: 17px; }
+      .workspace { grid-template-columns: 1fr; gap: 32px; margin-top: 30px; }
+      .controls { padding-top: 0; max-width: 690px; margin: 0 auto; }
+      .mode-options { gap: 12px; }
+      .metrics { margin-top: 18px; }
+      .compute-times .metric:not(:last-child)::after { margin-left: 6px; }
+    }
+
+    @media (max-width: 460px) {
+      .mode-option input[type="radio"] { width: 37px; height: 37px; }
+      .mode-option span { font-size: 16px; }
+      .compute-times { column-gap: 8px; }
+      .compute-times .metric::after { display: none; }
+      .totals { gap: 8px; flex-direction: column; }
+      .iterations { margin: 26px 0; }
     }
   </style>
 </head>
@@ -239,15 +282,17 @@
       <section class="viewer" aria-label="Visualización del fractal">
         <!-- Resolución REAL: 640 × 480 píxeles. CSS solo la amplía visualmente. -->
         <canvas id="mandelbrotCanvas" width="640" height="480" aria-label="Área de visualización del fractal de Mandelbrot"></canvas>
-        <p class="result" id="result" aria-live="polite">time_web: —</p>
         <section class="metrics" aria-label="Tiempos de procesamiento">
-          <dl>
-            <div class="metric"><dt>time_core0 (cálculo):</dt><dd id="timeCore0">—</dd></div>
-            <div class="metric"><dt>time_core1 (cálculo):</dt><dd id="timeCore1">—</dd></div>
-            <div class="metric"><dt>time_esp32 (cálculo):</dt><dd id="timeEsp32">—</dd></div>
-            <div class="metric"><dt>time_rp2040 (total RP):</dt><dd id="timeRp2040">—</dd></div>
+          <dl class="compute-times">
+            <div class="metric"><dt>RP2040 Core 0:</dt><dd id="timeCore0">—</dd></div>
+            <div class="metric"><dt>RP2040 Core 1:</dt><dd id="timeCore1">—</dd></div>
+            <div class="metric"><dt>ESP32:</dt><dd id="timeEsp32">—</dd></div>
           </dl>
-          <p class="metrics-note">Los tiempos de cálculo se superponen entre núcleos; no deben sumarse.</p>
+          <div class="totals">
+            <div class="total-item">RP2040 (cálculo + UART + esperas): <strong id="timeRp2040">—</strong></div>
+            <div class="total-item"><span id="result" role="status" aria-live="polite">time_web (HTTP + Canvas): —</span></div>
+          </div>
+          <p class="metrics-note">El cálculo de los trabajadores se superpone; sus tiempos no deben sumarse.</p>
         </section>
       </section>
 
