@@ -146,7 +146,7 @@
       font-weight: normal;
     }
 
-    /* Botones para el prototipo: cálculo futuro y patrón recibido por HTTP */
+    /* Controles para prueba de integración UART y procesamiento */
     .action-row {
       display: flex;
       justify-content: center;
@@ -252,6 +252,7 @@
           <div class="action-row">
             <button class="btnCalc" type="submit">Calcular</button>
             <button class="btnTest" id="btnTest" type="button">Mostrar patrón</button>
+            <button class="btnTest" id="btnPing" type="button">Probar UART</button>
           </div>
           <p id="status" class="status" role="status" aria-live="polite"></p>
         </form>
@@ -260,8 +261,7 @@
   </article>
 
   <script>
-    // Patron local en JavaScript, patron RGB888 del ESP32 y Mandelbrot calculado en ESP32.
-    // La RP2040 todavia no participa.
+    // Patron JavaScript, prueba RGB888 del ESP32 e integracion RP2040 por UART.
     (function () {
       var form = document.getElementById('configForm');
       var iterationsInput = document.getElementById('terms');
@@ -269,6 +269,7 @@
       var canvas = document.getElementById('mandelbrotCanvas');
       var context = canvas.getContext('2d');
       var testButton = document.getElementById('btnTest');
+      var pingButton = document.getElementById('btnPing');
 
       // Dibuja un degradado de prueba de 320 x 240 píxeles.
       // R crece de izquierda a derecha, G de arriba hacia abajo, B es fijo.
@@ -367,55 +368,113 @@
         return [rising, 0, 255];
       }
 
+      // Prueba rápida para distinguir problema de red HTTP de problema UART.
+      pingButton.addEventListener('click', async function () {
+        pingButton.disabled = true;
+        status.textContent = 'Comprobando UART con RP2040...';
+        try {
+          var response = await fetch('/api/ping', {cache: 'no-store'});
+          if (!response.ok) {
+            throw new Error('HTTP ' + response.status + ': ' + await response.text());
+          }
+          var data = await response.json();
+          status.textContent = 'UART OK: ' + data.device + ' a ' + data.baud + ' baudios.';
+        } catch (error) {
+          status.textContent = 'Fallo de UART: ' + error.message;
+          console.error(error);
+        } finally {
+          pingButton.disabled = false;
+        }
+      });
+
+      // El cuerpo HTTP contiene 240 tramas de fila de 325 bytes + FIN de 8 bytes.
+      // Cada fila es: AA 55 ROW_H ROW_L ITER[320] CHECKSUM_XOR.
+      // El orden de llegada es arbitrario (en modo paralelo).
       async function requestMandelbrot(maxIter, mode) {
         if (!context) {
           status.textContent = 'El navegador no admite Canvas 2D.';
           return;
         }
-
         var calculateButton = form.querySelector('.btnCalc');
         calculateButton.disabled = true;
         testButton.disabled = true;
-        document.getElementById('result').textContent = 'Tiempo total (HTTP + dibujo): calculando...';
-        status.textContent = 'Generando Mandelbrot en el ESP32 con MicroPython...';
+        pingButton.disabled = true;
+        var result = document.getElementById('result');
+        result.textContent = 'Tiempo total (HTTP + dibujo): calculando...';
+        status.textContent = 'Solicitando filas a la RP2040 (modo ' + mode + ')...';
         var start = performance.now();
-
         try {
-          // "mode" se envia para compatibilidad futura, pero el ESP32 todavia
-          // genera Mandelbrot secuencialmente, sin RP2040 ni multiproceso.
           var uri = '/api/mandelbrot?max=' + encodeURIComponent(maxIter) +
                     '&mode=' + encodeURIComponent(mode);
-          var response = await fetch(uri, { cache: 'no-store' });
-          if (!response.ok) throw new Error('HTTP ' + response.status);
-          var iterations = new Uint8Array(await response.arrayBuffer());
-          var expected = canvas.width * canvas.height;
-          if (iterations.length !== expected) {
-            throw new Error('Recibidos ' + iterations.length + ' bytes, esperados ' + expected);
+          var response = await fetch(uri, {cache: 'no-store'});
+          if (!response.ok) throw new Error('HTTP ' + response.status + ': ' + await response.text());
+          var bytes = new Uint8Array(await response.arrayBuffer());
+          var width = canvas.width, height = canvas.height;
+          var frameLength = width + 5;  // 325
+          var expected = height * frameLength + 8;  // 78,008
+          if (bytes.length !== expected) {
+            throw new Error('Trama incompleta: ' + bytes.length + '/' + expected + ' bytes');
           }
 
-          var image = context.createImageData(canvas.width, canvas.height);
-          for (var i = 0, j = 0; i < iterations.length; i++, j += 4) {
-            var rgb = iterationToColor(iterations[i], maxIter);
-            image.data[j] = rgb[0];
-            image.data[j + 1] = rgb[1];
-            image.data[j + 2] = rgb[2];
-            image.data[j + 3] = 255;
+          var image = context.createImageData(width, height);
+          var seen = new Uint8Array(height);
+          var rpRows = 0, espRows = 0;
+
+          for (var k = 0; k < height; k++) {
+            var base = k * frameLength;
+            if (bytes[base] !== 0xAA || bytes[base + 1] !== 0x55) {
+              throw new Error('Encabezado incorrecto en trama ' + k);
+            }
+            var row = (bytes[base + 2] << 8) | bytes[base + 3];
+            if (row >= height || seen[row]) {
+              throw new Error('Fila inválida o duplicada: ' + row);
+            }
+            seen[row] = 1;
+            var checksum = bytes[base + 2] ^ bytes[base + 3];
+            for (var x = 0; x < width; x++) {
+              var iter = bytes[base + 4 + x];
+              checksum ^= iter;
+              if (iter > maxIter) throw new Error('Iteración fuera de rango: ' + iter);
+              var color = iterationToColor(iter, maxIter);
+              var dst = (row * width + x) * 4;
+              image.data[dst] = color[0];
+              image.data[dst + 1] = color[1];
+              image.data[dst + 2] = color[2];
+              image.data[dst + 3] = 255;
+            }
+            if (checksum !== bytes[base + frameLength - 1]) {
+              throw new Error('Checksum incorrecto en fila ' + row);
+            }
+            if (mode === 'distributed' && row % 3 === 2) espRows++;
+            else rpRows++;
           }
+
+          var end = height * frameLength;
+          if (bytes[end] !== 0xFF || bytes[end + 1] !== 0xFE) {
+            throw new Error('Falta marcador de finalización de la RP2040');
+          }
+          var expectedMode = {sequential: 1, parallel: 2, distributed: 3}[mode];
+          if (bytes[end + 2] !== expectedMode) throw new Error('Modo de respuesta incorrecto');
+          var endCheck = 0;
+          for (var i = end + 2; i <= end + 6; i++) endCheck ^= bytes[i];
+          if (endCheck !== bytes[end + 7]) throw new Error('Checksum FIN incorrecto');
+          var rpMs = bytes[end + 3] * 16777216 + bytes[end + 4] * 65536 +
+                     bytes[end + 5] * 256 + bytes[end + 6];
+
           context.putImageData(image, 0, 0);
-          var elapsed = Math.round(performance.now() - start);
-          document.getElementById('result').textContent =
-            'Tiempo total (HTTP + dibujo): ' + elapsed + ' ms';
-          status.textContent = 'Mandelbrot REAL recibido del ESP32: ' +
-            iterations.length + ' valores, limite ' + maxIter +
-            '. Modo ' + mode + ' (aun no implementado).';
+          var totalMs = Math.round(performance.now() - start);
+          result.textContent = 'Total web: ' + totalMs + ' ms | RP2040 (cálculo + UART): ' + rpMs + ' ms';
+          status.textContent = 'Imagen REAL recibida: 320 × 240, ' + height +
+            ' filas verificadas; RP2040: ' + rpRows + ' filas; ESP32: ' + espRows +
+            ' filas. Modo: ' + mode + ', límite: ' + maxIter + '.';
         } catch (error) {
-          status.textContent = 'Error al solicitar Mandelbrot: ' + error.message;
-          document.getElementById('result').textContent =
-            'Tiempo total (HTTP + dibujo): —';
+          status.textContent = 'Error en la integración: ' + error.message;
+          result.textContent = 'Tiempo total (HTTP + dibujo): —';
           console.error(error);
         } finally {
           calculateButton.disabled = false;
           testButton.disabled = false;
+          pingButton.disabled = false;
         }
       }
 
