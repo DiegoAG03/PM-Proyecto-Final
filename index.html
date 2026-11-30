@@ -66,8 +66,36 @@
 
     .result {
       min-height: 32px;
-      margin: 42px 0 0;
+      margin: 26px 0 0;
       font-size: clamp(16px, 1.4vw, 22px);
+      line-height: 1.4;
+    }
+
+    /* Metricas: calculo de cada trabajador vs. duracion extremo a extremo. */
+    .metrics {
+      width: 100%;
+      max-width: 620px;
+      margin: 12px auto 0;
+      padding: 13px 18px;
+      border: 1px solid #e0e5f0;
+      border-radius: 12px;
+      background: #f8faff;
+      text-align: left;
+      font-size: clamp(13px, 1vw, 16px);
+    }
+    .metrics dl { margin: 0; }
+    .metrics .metric {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 4px 0;
+    }
+    .metrics dt { margin: 0; color: #344054; }
+    .metrics dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: bold; }
+    .metrics-note {
+      margin: 9px 0 0;
+      color: #667085;
+      font-size: 12px;
       line-height: 1.4;
     }
 
@@ -209,9 +237,18 @@
 
     <main class="workspace">
       <section class="viewer" aria-label="Visualización del fractal">
-        <!-- Resolución REAL: 320 × 240 píxeles. CSS solo la amplía visualmente. -->
-        <canvas id="mandelbrotCanvas" width="320" height="240" aria-label="Área de visualización del fractal de Mandelbrot"></canvas>
-        <p class="result" id="result" aria-live="polite">Tiempo total (HTTP + dibujo): —</p>
+        <!-- Resolución REAL: 640 × 480 píxeles. CSS solo la amplía visualmente. -->
+        <canvas id="mandelbrotCanvas" width="640" height="480" aria-label="Área de visualización del fractal de Mandelbrot"></canvas>
+        <p class="result" id="result" aria-live="polite">time_web: —</p>
+        <section class="metrics" aria-label="Tiempos de procesamiento">
+          <dl>
+            <div class="metric"><dt>time_core0 (cálculo):</dt><dd id="timeCore0">—</dd></div>
+            <div class="metric"><dt>time_core1 (cálculo):</dt><dd id="timeCore1">—</dd></div>
+            <div class="metric"><dt>time_esp32 (cálculo):</dt><dd id="timeEsp32">—</dd></div>
+            <div class="metric"><dt>time_rp2040 (total RP):</dt><dd id="timeRp2040">—</dd></div>
+          </dl>
+          <p class="metrics-note">Los tiempos de cálculo se superponen entre núcleos; no deben sumarse.</p>
+        </section>
       </section>
 
       <section class="controls" aria-label="Configuración">
@@ -254,6 +291,17 @@
       var status = document.getElementById('status');
       var canvas = document.getElementById('mandelbrotCanvas');
       var context = canvas.getContext('2d');
+      var timeCore0 = document.getElementById('timeCore0');
+      var timeCore1 = document.getElementById('timeCore1');
+      var timeEsp32 = document.getElementById('timeEsp32');
+      var timeRp2040 = document.getElementById('timeRp2040');
+
+      function resetMetrics() {
+        timeCore0.textContent = '—';
+        timeCore1.textContent = '—';
+        timeEsp32.textContent = '—';
+        timeRp2040.textContent = '—';
+      }
 
       // Al abrir la pagina, el Canvas inicia completamente negro.
       if (context) {
@@ -282,8 +330,8 @@
       }
 
 
-      // El cuerpo HTTP contiene 240 tramas de fila de 325 bytes + FIN de 8 bytes.
-      // Cada fila es: AA 55 ROW_H ROW_L ITER[320] CHECKSUM_XOR.
+      // Cuerpo HTTP: H tramas de fila + FIN de 16 B + telemetria ESP de 7 B.
+      // Cada fila es: AA 55 ROW_H ROW_L ITER[640] CHECKSUM_XOR.
       // El orden de llegada es arbitrario (en modo paralelo).
       async function requestMandelbrot(maxIter, mode) {
         if (!context) {
@@ -293,7 +341,8 @@
         var calculateButton = form.querySelector('.btnCalc');
         calculateButton.disabled = true;
         var result = document.getElementById('result');
-        result.textContent = 'Tiempo total (HTTP + dibujo): calculando...';
+        result.textContent = 'time_web (HTTP + Canvas): calculando...';
+        resetMetrics();
         status.textContent = 'Solicitando filas a la RP2040 (modo ' + mode + ')...';
         var start = performance.now();
         try {
@@ -303,8 +352,11 @@
           if (!response.ok) throw new Error('HTTP ' + response.status + ': ' + await response.text());
           var bytes = new Uint8Array(await response.arrayBuffer());
           var width = canvas.width, height = canvas.height;
-          var frameLength = width + 5;  // 325
-          var expected = height * frameLength + 8;  // 78,008
+          var frameLength = width + 5;  // 645 para 640 pixeles
+          var finLength = 16;
+          var espStatsLength = 7;
+          var expected = height * frameLength + finLength + espStatsLength; // 309623
+          var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
           if (bytes.length !== expected) {
             throw new Error('Trama incompleta: ' + bytes.length + '/' + expected + ' bytes');
           }
@@ -349,20 +401,37 @@
           var expectedMode = {sequential: 1, parallel: 2, distributed: 3}[mode];
           if (bytes[end + 2] !== expectedMode) throw new Error('Modo de respuesta incorrecto');
           var endCheck = 0;
-          for (var i = end + 2; i <= end + 6; i++) endCheck ^= bytes[i];
-          if (endCheck !== bytes[end + 7]) throw new Error('Checksum FIN incorrecto');
-          var rpMs = bytes[end + 3] * 16777216 + bytes[end + 4] * 65536 +
-                     bytes[end + 5] * 256 + bytes[end + 6];
+          for (var i = end + 2; i < end + finLength - 1; i++) endCheck ^= bytes[i];
+          if (endCheck !== bytes[end + finLength - 1]) throw new Error('Checksum FIN incorrecto');
+          var rpMs = view.getUint32(end + 3, false);
+          var core0Us = view.getUint32(end + 7, false);
+          var core1Us = view.getUint32(end + 11, false);
+
+          var espOffset = end + finLength;
+          if (bytes[espOffset] !== 0x45 || bytes[espOffset + 1] !== 0x53) {
+            throw new Error('Falta el bloque de tiempos del ESP32 (ES)');
+          }
+          var espCheck = 0;
+          for (var j = espOffset; j < espOffset + espStatsLength - 1; j++) espCheck ^= bytes[j];
+          if (espCheck !== bytes[espOffset + espStatsLength - 1]) {
+            throw new Error('Checksum de tiempos ESP32 incorrecto');
+          }
+          var espUs = view.getUint32(espOffset + 2, false);
 
           context.putImageData(image, 0, 0);
           var totalMs = Math.round(performance.now() - start);
-          result.textContent = 'Total web: ' + totalMs + ' ms | RP2040 (cálculo + UART): ' + rpMs + ' ms';
-          status.textContent = 'Imagen REAL recibida: 320 × 240, ' + height +
+          timeCore0.textContent = (core0Us / 1000).toFixed(2) + ' ms';
+          timeCore1.textContent = (core1Us / 1000).toFixed(2) + ' ms';
+          timeEsp32.textContent = (espUs / 1000).toFixed(2) + ' ms';
+          timeRp2040.textContent = rpMs + ' ms';
+          result.textContent = 'time_web (HTTP + Canvas): ' + totalMs + ' ms';
+          status.textContent = 'Imagen REAL recibida: ' + width + ' × ' + height + ', ' + height +
             ' filas verificadas; RP2040: ' + rpRows + ' filas; ESP32: ' + espRows +
             ' filas. Modo: ' + mode + ', límite: ' + maxIter + '.';
         } catch (error) {
           status.textContent = 'Error en la integración: ' + error.message;
-          result.textContent = 'Tiempo total (HTTP + dibujo): —';
+          result.textContent = 'time_web: —';
+          resetMetrics();
           console.error(error);
         } finally {
           calculateButton.disabled = false;
@@ -383,4 +452,6 @@
   </script>
 </body>
 </html>
+
+
 

@@ -1,5 +1,5 @@
 """
-RP2040 - Mandelbrot 320x240, MicroPython, 2 nucleos.
+RP2040 - Mandelbrot 640x480, MicroPython, 2 nucleos.
 """
 
 import time
@@ -8,13 +8,12 @@ import _thread
 import micropython
 from machine import Pin, UART
 
-W                   = 320
-H                   = 240
+W, H           = 640, 480
 MAX_ITER            = 200
 BAUD             = 921600
-ACK_BYTE         = 0x06   # ACK del ESP32 al recibir cada fila
-ACK_TIMEOUT_MS   = 15000
-FRAME_LEN = 2 + 2 + W + 1  # 325
+ACK_BYTE           = 0x06  # ACK del ESP32 al recibir cada fila
+ACK_TIMEOUT_MS    = 15000
+FRAME_LEN = 2 + 2 + W + 1  # 645 bytes a 640x480
 
 # UART0 RP2040 GPIO0 TX -> ESP32 GPIO16 RX;
 # UART0 RP2040 GPIO1 RX <- ESP32 GPIO17 TX.
@@ -27,7 +26,9 @@ probe_c1 = Pin(3, Pin.OUT, value=0)
 
 pkt0 = bytearray(FRAME_LEN)
 pkt1 = bytearray(FRAME_LEN)
-end_pkt = bytearray(8)
+# FIN ampliado: FF FE | modo(1) | rp_ms(4) | core0_us(4) | core1_us(4) | XOR(1).
+FIN_LEN = 16
+end_pkt = bytearray(FIN_LEN)
 PING_REPLY = b'\xAA\x50RP2040'
 tx_lock = _thread.allocate_lock()
 
@@ -41,6 +42,7 @@ c1_max_iter = 200
 c1_send = True
 c1_rows = 0
 c1_error = None
+c1_compute_us = 0  # acumulado de las llamadas Viper del Core 1 (microsegundos)
 
 
 @micropython.viper
@@ -62,12 +64,12 @@ def compute_row_viper(pkt: ptr8, y: int, max_it: int, pin_mask: int):
     pkt[3] = row_lo
     chk = row_hi ^ row_lo
 
-    ci = 19661 - (y * 39322) // 239
+    ci = 19661 - (y * 39322) // (480 - 1)
     x = 0
-    while x < 320:
+    while x < 640:
         if pin_mask:
             sio[7] = pin_mask
-        cr = -36045 + (x * 52429) // 319
+        cr = -36045 + (x * 52429) // (640 - 1)
         zr = 0
         zi = 0
         it = 0
@@ -86,7 +88,15 @@ def compute_row_viper(pkt: ptr8, y: int, max_it: int, pin_mask: int):
         pkt[4 + x] = it  # dato RAW, NO escalado a 255
         chk ^= it
         x += 1
-    pkt[4 + 320] = chk & 255
+    pkt[4 + 640] = chk & 255
+
+
+def put_u32_be(buffer, index, value):
+    """Guarda un entero sin signo de 32 bits en big-endian."""
+    buffer[index]     = (value >> 24) & 0xFF
+    buffer[index + 1] = (value >> 16) & 0xFF
+    buffer[index + 2] = (value >> 8) & 0xFF
+    buffer[index + 3] = value & 0xFF
 
 
 def send_packet(packet, expect_ack=True):
@@ -119,7 +129,7 @@ def send_packet(packet, expect_ack=True):
 
 
 def core1_worker():
-    global c1_go, c1_done, c1_rows, c1_error
+    global c1_go, c1_done, c1_rows, c1_error, c1_compute_us
     while True:
         if not c1_go:
             time.sleep_us(200)
@@ -130,10 +140,13 @@ def core1_worker():
         max_it = c1_max_iter
         transmit = c1_send
         count = 0
+        measured_us = 0
         c1_error = None
         try:
             while y < H:
+                t_calc = time.ticks_us()
                 compute_row_viper(pkt1, y, max_it, 8 if USE_PROBE_GPIO else 0)
+                measured_us += time.ticks_diff(time.ticks_us(), t_calc)
                 if transmit:
                     send_packet(pkt1)
                 count += 1
@@ -143,7 +156,9 @@ def core1_worker():
             print('[RP CORE1 ERROR]', c1_error)
         finally:
             probe_c1.value(0)
+            c1_compute_us = measured_us
             c1_rows = count
+            # Publicar done al FINAL: Core 0 ya puede leer ambas métricas.
             c1_done = True
 
 
@@ -158,12 +173,13 @@ def ensure_core1():
 
 def run_mode(mode, max_iter, tx_uart=True):
     """Reparte filas entre los 2 nucleos y opcionalmente las envia por UART."""
-    global c1_go, c1_done, c1_row_start, c1_step, c1_max_iter, c1_send, c1_rows, c1_error
+    global c1_go, c1_done, c1_row_start, c1_step, c1_max_iter, c1_send, c1_rows, c1_error, c1_compute_us
     if mode not in (1, 2, 3) or not 1 <= max_iter <= MAX_ITER:
         return None
 
     t0 = time.ticks_ms()
     c1_rows = 0
+    c1_compute_us = 0
     c1_error = None
     if mode == 1:
         start, step = 0, 1
@@ -182,8 +198,11 @@ def run_mode(mode, max_iter, tx_uart=True):
         c1_go = True
 
     rows0 = 0
+    core0_compute_us = 0
     for y in range(start, H, step):
+        t_calc = time.ticks_us()
         compute_row_viper(pkt0, y, max_iter, 4 if USE_PROBE_GPIO else 0)
+        core0_compute_us += time.ticks_diff(time.ticks_us(), t_calc)
         if tx_uart:
             send_packet(pkt0)
         rows0 += 1
@@ -200,14 +219,17 @@ def run_mode(mode, max_iter, tx_uart=True):
         end_pkt[0] = 0xFF
         end_pkt[1] = 0xFE
         end_pkt[2] = mode
-        end_pkt[3] = (elapsed >> 24) & 255
-        end_pkt[4] = (elapsed >> 16) & 255
-        end_pkt[5] = (elapsed >> 8) & 255
-        end_pkt[6] = elapsed & 255
-        end_pkt[7] = end_pkt[2] ^ end_pkt[3] ^ end_pkt[4] ^ end_pkt[5] ^ end_pkt[6]
+        put_u32_be(end_pkt, 3, elapsed)
+        put_u32_be(end_pkt, 7, core0_compute_us)
+        put_u32_be(end_pkt, 11, c1_compute_us)
+        checksum = 0
+        for value in end_pkt[2:FIN_LEN - 1]:
+            checksum ^= value
+        end_pkt[FIN_LEN - 1] = checksum
         send_packet(end_pkt, expect_ack=False)
-    print('[RP] modo={} iter={} filas C0={} C1={} tiempo={} ms (incluye UART={})'.format(
-        mode, max_iter, rows0, c1_rows, elapsed, tx_uart))
+    print('[RP] modo={} iter={} filas C0={} C1={} rp={} ms C0={:.2f} ms C1={:.2f} ms'.format(
+        mode, max_iter, rows0, c1_rows, elapsed,
+        core0_compute_us / 1000, c1_compute_us / 1000))
     return elapsed, rows0, c1_rows
 
 
@@ -233,7 +255,7 @@ def main():
     ensure_core1()
     while uart.any():
         uart.read()
-    print('[RP] Listo, 320x240, UART0: {} con ACK/fila'.format(BAUD))
+    print('[RP] Listo, {}x{}, UART0: {} con ACK/fila'.format(W, H, BAUD))
     state = 0
     while True:
         if not uart.any():
@@ -265,22 +287,9 @@ def main():
                 state = 1 if value == 0xAA else 0
 
 
-def autoprueba(max_iter=50):
-    """Desde REPL tras detener main(): autoprueba(50)."""
-    ensure_core1()
-    compute_row_viper(pkt0, H // 2, max_iter, 0)
-    check = pkt0[2] ^ pkt0[3]
-    for b in pkt0[4:-1]:
-        check ^= b
-    print('Trama valida:', pkt0[:2] == b'\xAA\x55' and check == pkt0[-1])
-    for mode in (1, 2):
-        result = run_mode(mode, max_iter, tx_uart=False)
-        print('Benchmark sin UART:', mode, result)
-    # No comparar modo 3 sin calcular filas del ESP32.
-
-
 if __name__ == '__main__':
     main()
+
 
 
 
