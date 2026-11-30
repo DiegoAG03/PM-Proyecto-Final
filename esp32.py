@@ -5,16 +5,23 @@ ESP32 - Servidor web y puente UART para Mandelbrot.
 import network
 import usocket as socket
 import utime as time
+import micropython
 from machine import UART, Pin
 
 SSID       = 'ESP32 - DAG'
 PASSWORD      = '12345678'
 IP_ADDRESS = '192.168.1.1'
 W, H           = 320, 240
-UART_BAUD        = 115200
+UART_BAUD        = 921600
 FRAME_LEN         = W + 5
 MAX_ITER            = 200
 READ_TIMEOUT_MS   = 15000
+ACK_BYTE          = b"\x06"  # Confirma cada paquete completo
+
+# Prueba A/B: usar Viper (True) o MicroPython interpretado (False).
+ENABLE_VIPER_ESP = True
+# Cantidad de pixeles por bloque nativo; entre bloques se atiende UART.
+VIPER_BLOCK_PIXELS = 16
 
 uart = None
 
@@ -33,7 +40,7 @@ def setup_wifi():
 def setup_uart():
     global uart
     uart = UART(2, baudrate=UART_BAUD, tx=Pin(17), rx=Pin(16), rxbuf=4096, txbuf=512, timeout=0)
-    print('[UART] ESP32 UART2 115200, TX17 RX16')
+    print('[UART] ESP32 UART2 {}, TX17 RX16, protocolo ACK/fila'.format(UART_BAUD))
 
 
 def send_all(client, data):
@@ -72,23 +79,6 @@ def serve_index(client):
             if not chunk:
                 break
             send_all(client, chunk)
-
-
-def serve_test_pattern(client):
-    """Conserva prueba RGB888 de 320x240 hecha directamente en MicroPython."""
-    respond_header = ('HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n'
-                      'Content-Length: {}\r\nCache-Control: no-store\r\n'
-                      'Connection: close\r\n\r\n').format(W * H * 3)
-    send_all(client, respond_header.encode())
-    row = bytearray(W * 3)
-    for y in range(H):
-        g = (y * 255) // (H - 1)
-        for x in range(W):
-            offset = x * 3
-            row[offset] = (x * 255) // (W - 1)
-            row[offset + 1] = g
-            row[offset + 2] = 150
-        send_all(client, row)
 
 
 def read_exact_uart(count, timeout_ms):
@@ -165,10 +155,11 @@ def serve_ping(client):
     except (ValueError, OSError) as ex:
         respond(client, '504 Gateway Timeout', 'text/plain; charset=utf-8', str(ex))
         return
-    respond(client, '200 OK', 'application/json', '{"status":"ok","device":"RP2040","baud":115200}')
+    respond(client, '200 OK', 'application/json',
+            '{"status":"ok","device":"RP2040","baud":%d}' % UART_BAUD)
 
 
-def make_esp_row_packet(packet, y, max_iter, on_checkpoint=None):
+def make_esp_row_packet_python(packet, y, max_iter, on_checkpoint=None):
     """Completa una fila EXACTAMENTE con el mismo Q17.14 que el worker RP.
 
     La funcion on_checkpoint permite vaciar periodicamente UART mientras
@@ -201,6 +192,127 @@ def make_esp_row_packet(packet, y, max_iter, on_checkpoint=None):
         if on_checkpoint is not None and (x & 3) == 3:
             on_checkpoint()
     packet[-1] = chk & 255
+
+
+@micropython.viper
+def compute_esp_block_viper(packet: ptr8, y: int, x_begin: int, x_end: int, max_it: int):
+    """Calcula [x_begin, x_end) de una fila con la MISMA Q17.14 que RP2040.
+
+    No hace llamadas a sockets ni UART. El buffer packet es un bytearray de
+    al menos FRAME_LEN bytes; lo proporciona el wrapper MicroPython.
+    """
+    ci = 19661 - (y * 39322) // 239
+    x = x_begin
+    while x < x_end:
+        cr = -36045 + (x * 52429) // 319
+        zr = 0
+        zi = 0
+        it = 0
+        while it < max_it:
+            # Mantener el limite de producto de enteros nativos de 32 bits.
+            if zr > 32768 or zr < -32768 or zi > 32768 or zi < -32768:
+                break
+            zr2 = (zr * zr) >> 14
+            zi2 = (zi * zi) >> 14
+            if zr2 + zi2 > 65536:
+                break
+            new_zi = ((zr * zi) >> 13) + ci
+            zr = zr2 - zi2 + cr
+            zi = new_zi
+            it += 1
+        packet[4 + x] = it
+        x += 1
+
+
+def make_esp_row_packet_viper(packet, y, max_iter, on_checkpoint=None):
+    """Arma fila, ejecuta Viper por bloques y deja UART en MicroPython."""
+    packet[0] = 0xAA
+    packet[1] = 0x55
+    packet[2] = (y >> 8) & 255
+    packet[3] = y & 255
+
+    x = 0
+    while x < W:
+        limit = x + VIPER_BLOCK_PIXELS
+        if limit > W:
+            limit = W
+        compute_esp_block_viper(packet, y, x, limit, max_iter)
+        x = limit
+        if on_checkpoint is not None:
+            on_checkpoint()
+
+    checksum = packet[2] ^ packet[3]
+    for x in range(W):
+        checksum ^= packet[4 + x]
+    packet[-1] = checksum & 255
+
+
+def make_esp_row_packet(packet, y, max_iter, on_checkpoint=None):
+    """Selector A/B. No cambia el resto del servidor ni el protocolo ACK."""
+    if ENABLE_VIPER_ESP:
+        make_esp_row_packet_viper(packet, y, max_iter, on_checkpoint)
+    else:
+        make_esp_row_packet_python(packet, y, max_iter, on_checkpoint)
+
+
+def benchmark_esp_compute(max_iter=200, repeats=3):
+    """Compara generaciones de filas identicas sin UART ni HTTP.
+
+    Ejecutar por REPL, sin solicitudes web en curso:
+        import main
+        main.benchmark_esp_compute(200, 3)
+    """
+    import gc
+    if not (1 <= max_iter <= MAX_ITER and 1 <= repeats <= 20):
+        raise ValueError('max_iter debe ser 1..200 y repeats 1..20')
+    rows = (32, 60, 120, 180, 208)
+    a = bytearray(FRAME_LEN)
+    b = bytearray(FRAME_LEN)
+
+    # Primera ejecución para calentar cachés y verificar el compilador Viper.
+    make_esp_row_packet_python(a, rows[0], max_iter)
+    make_esp_row_packet_viper(b, rows[0], max_iter)
+    if a != b:
+        raise ValueError('Salida Viper distinta de Python para fila {}'.format(rows[0]))
+
+    times_python = []
+    times_viper = []
+    for rep in range(repeats):
+        # Alternar orden para reducir sesgos de las mediciones.
+        modes = (0, 1) if (rep & 1) == 0 else (1, 0)
+        for mode in modes:
+            gc.collect()
+            t0 = time.ticks_us()
+            for y in rows:
+                if mode == 0:
+                    make_esp_row_packet_python(a, y, max_iter)
+                else:
+                    make_esp_row_packet_viper(b, y, max_iter)
+            elapsed = time.ticks_diff(time.ticks_us(), t0)
+            if mode == 0:
+                times_python.append(elapsed)
+            else:
+                times_viper.append(elapsed)
+        # Verificar que ambos algoritmos produzcan las MISMAS 5 filas,
+        # incluso si el último resultado del bucle fue otro modo.
+        for y in rows:
+            make_esp_row_packet_python(a, y, max_iter)
+            make_esp_row_packet_viper(b, y, max_iter)
+            if a != b:
+                raise ValueError('Diferencia en fila {}'.format(y))
+
+    times_python.sort()
+    times_viper.sort()
+    median_py = times_python[len(times_python) // 2]
+    median_vi = times_viper[len(times_viper) // 2]
+    print('[BENCH] filas={} iter={} repet={}'.format(rows, max_iter, repeats))
+    print('[BENCH] Python tiempos (us):', times_python)
+    print('[BENCH] Viper  tiempos (us):', times_viper)
+    print('[BENCH] Mediana Python: {} us; Viper: {} us'.format(median_py, median_vi))
+    if median_vi:
+        print('[BENCH] Aceleracion Viper: {:.2f}x'.format(median_py / median_vi))
+    print('[BENCH] Comparacion de paquetes: OK')
+    return median_py, median_vi
 
 
 def serve_rp_mandelbrot(client, mode, max_iter):
@@ -241,7 +353,11 @@ def serve_rp_mandelbrot(client, mode, max_iter):
             raise ValueError('RP envio fila reservada al ESP32')
         seen[row] = 1
         rp_count += 1
+        # Detenemos la RP2040 hasta que HTTP haya aceptado esta fila.
         send_all(client, packet)
+        send_uart_all(ACK_BYTE)
+        if rp_count % 40 == 0:
+            print('[UART] Filas de RP recibidas y confirmadas:', rp_count)
 
     def drain_pending():
         # Se llama durante el calculo ESP: mantener el buffer UART vacio.
@@ -253,6 +369,7 @@ def serve_rp_mandelbrot(client, mode, max_iter):
             if done_packet is not None:
                 break
 
+    print('[JOB] Inicio: modo={}, max_iter={}, baud={}'.format(mode, max_iter, UART_BAUD))
     if mode == 3:
         for y in range(2, H, 3):
             make_esp_row_packet(local, y, max_iter, drain_pending)
@@ -302,8 +419,6 @@ def serve_client(client):
         serve_index(client)
     elif path == b'/favicon.ico':
         respond(client, '204 No Content', 'text/plain', b'')
-    elif path == b'/api/pattern':
-        serve_test_pattern(client)
     elif path == b'/api/ping':
         serve_ping(client)
     elif path == b'/api/mandelbrot':
@@ -351,3 +466,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+

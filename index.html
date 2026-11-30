@@ -146,7 +146,7 @@
       font-weight: normal;
     }
 
-    /* Controles para prueba de integración UART y procesamiento */
+    /* Control principal de cálculo */
     .action-row {
       display: flex;
       justify-content: center;
@@ -154,18 +154,6 @@
       gap: 12px;
     }
 
-    .btnTest {
-      min-height: 67px;
-      padding: 10px 20px;
-      border: 1px solid #777;
-      border-radius: 10px;
-      background: #e8efff;
-      color: #080808;
-      font-family: inherit;
-      font-size: 19px;
-      cursor: pointer;
-    }
-    .btnTest:hover { background: #d9e5ff; }
 
     .btnCalc {
       min-width: 160px;
@@ -251,8 +239,6 @@
 
           <div class="action-row">
             <button class="btnCalc" type="submit">Calcular</button>
-            <button class="btnTest" id="btnTest" type="button">Mostrar patrón</button>
-            <button class="btnTest" id="btnPing" type="button">Probar UART</button>
           </div>
           <p id="status" class="status" role="status" aria-live="polite"></p>
         </form>
@@ -261,94 +247,21 @@
   </article>
 
   <script>
-    // Patron JavaScript, prueba RGB888 del ESP32 e integracion RP2040 por UART.
+    // Interfaz de Mandelbrot: recibe iteraciones de RP2040 y ESP32 a traves de HTTP.
     (function () {
       var form = document.getElementById('configForm');
       var iterationsInput = document.getElementById('terms');
       var status = document.getElementById('status');
       var canvas = document.getElementById('mandelbrotCanvas');
       var context = canvas.getContext('2d');
-      var testButton = document.getElementById('btnTest');
-      var pingButton = document.getElementById('btnPing');
 
-      // Dibuja un degradado de prueba de 320 x 240 píxeles.
-      // R crece de izquierda a derecha, G de arriba hacia abajo, B es fijo.
-      function testCanvas() {
-        if (!context) {
-          status.textContent = 'El navegador no admite Canvas 2D.';
-          return;
-        }
-
-        var width = canvas.width;   // 320
-        var height = canvas.height; // 240
-        var image = context.createImageData(width, height);
-
-        for (var y = 0; y < height; y++) {
-          for (var x = 0; x < width; x++) {
-            var index = (y * width + x) * 4;
-            image.data[index]     = Math.round(x * 255 / (width - 1));
-            image.data[index + 1] = Math.round(y * 255 / (height - 1));
-            image.data[index + 2] = 150;
-            image.data[index + 3] = 255;
-          }
-        }
-
-        context.putImageData(image, 0, 0);
-        status.textContent = 'Patrón de prueba generado con JavaScript en el navegador (320 × 240).';
+      // Al abrir la pagina, el Canvas inicia completamente negro.
+      if (context) {
+        context.fillStyle = '#000000';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+      } else {
+        status.textContent = 'El navegador no admite Canvas 2D.';
       }
-
-      // Dibuja el patrón automáticamente cada vez que se carga la página.
-      testCanvas();
-
-      // Solicita al ESP32 el patrón RGB888 y lo dibuja en el Canvas.
-      // El ESP32 calcula los bytes; el navegador únicamente los interpreta.
-      async function requestTestPattern() {
-        if (!context) {
-          status.textContent = 'El navegador no admite Canvas 2D.';
-          return;
-        }
-
-        testButton.disabled = true;
-        status.textContent = 'Solicitando patrón RGB al ESP32...';
-
-        try {
-          var response = await fetch('/api/pattern', { cache: 'no-store' });
-          if (!response.ok) {
-            throw new Error('HTTP ' + response.status);
-          }
-
-          var buffer = await response.arrayBuffer();
-          var pixels = new Uint8Array(buffer);
-          var width = canvas.width;
-          var height = canvas.height;
-          var expected = width * height * 3;
-
-          if (pixels.length !== expected) {
-            throw new Error('Se recibieron ' + pixels.length +
-                            ' bytes; se esperaban ' + expected);
-          }
-
-          var image = context.createImageData(width, height);
-          for (var i = 0, j = 0; i < pixels.length; i += 3, j += 4) {
-            image.data[j]     = pixels[i];
-            image.data[j + 1] = pixels[i + 1];
-            image.data[j + 2] = pixels[i + 2];
-            image.data[j + 3] = 255;
-          }
-
-          context.putImageData(image, 0, 0);
-          status.textContent = 'Patrón recibido del ESP32 por HTTP: ' +
-                               pixels.length + ' bytes RGB888 (320 × 240).';
-        } catch (error) {
-          status.textContent = 'Error al recibir el patrón del ESP32: ' + error.message;
-          console.error(error);
-        } finally {
-          testButton.disabled = false;
-        }
-      }
-
-      // Al pulsar el botón se utiliza HTTP, no el generador local.
-      testButton.addEventListener('click', requestTestPattern);
 
       // Traduce el conteo de iteraciones al degradado azul -> rojo.
       // Cuando no hay escape dentro de maxIter, el pixel se muestra negro.
@@ -368,24 +281,6 @@
         return [rising, 0, 255];
       }
 
-      // Prueba rápida para distinguir problema de red HTTP de problema UART.
-      pingButton.addEventListener('click', async function () {
-        pingButton.disabled = true;
-        status.textContent = 'Comprobando UART con RP2040...';
-        try {
-          var response = await fetch('/api/ping', {cache: 'no-store'});
-          if (!response.ok) {
-            throw new Error('HTTP ' + response.status + ': ' + await response.text());
-          }
-          var data = await response.json();
-          status.textContent = 'UART OK: ' + data.device + ' a ' + data.baud + ' baudios.';
-        } catch (error) {
-          status.textContent = 'Fallo de UART: ' + error.message;
-          console.error(error);
-        } finally {
-          pingButton.disabled = false;
-        }
-      });
 
       // El cuerpo HTTP contiene 240 tramas de fila de 325 bytes + FIN de 8 bytes.
       // Cada fila es: AA 55 ROW_H ROW_L ITER[320] CHECKSUM_XOR.
@@ -397,8 +292,6 @@
         }
         var calculateButton = form.querySelector('.btnCalc');
         calculateButton.disabled = true;
-        testButton.disabled = true;
-        pingButton.disabled = true;
         var result = document.getElementById('result');
         result.textContent = 'Tiempo total (HTTP + dibujo): calculando...';
         status.textContent = 'Solicitando filas a la RP2040 (modo ' + mode + ')...';
@@ -473,8 +366,6 @@
           console.error(error);
         } finally {
           calculateButton.disabled = false;
-          testButton.disabled = false;
-          pingButton.disabled = false;
         }
       }
 
@@ -492,3 +383,4 @@
   </script>
 </body>
 </html>
+

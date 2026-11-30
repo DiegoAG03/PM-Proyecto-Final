@@ -11,7 +11,9 @@ from machine import Pin, UART
 W                   = 320
 H                   = 240
 MAX_ITER            = 200
-BAUD             = 115200
+BAUD             = 921600
+ACK_BYTE         = 0x06   # ACK del ESP32 al recibir cada fila
+ACK_TIMEOUT_MS   = 15000
 FRAME_LEN = 2 + 2 + W + 1  # 325
 
 # UART0 RP2040 GPIO0 TX -> ESP32 GPIO16 RX;
@@ -38,6 +40,7 @@ c1_row_start = 1
 c1_max_iter = 200
 c1_send = True
 c1_rows = 0
+c1_error = None
 
 
 @micropython.viper
@@ -86,8 +89,14 @@ def compute_row_viper(pkt: ptr8, y: int, max_it: int, pin_mask: int):
     pkt[4 + 320] = chk & 255
 
 
-def send_packet(packet):
-    """Envio UART serializado entre nucleos, manejando escrituras parciales."""
+def send_packet(packet, expect_ack=True):
+    """Envio UART de UNA trama con control de flujo por ACK.
+
+    La RP2040 no comienza otra fila hasta que el ESP32 confirme
+    que recibio, verifico y pudo enviar la anterior por HTTP.
+    El lock cubre tanto el envio como la espera del ACK para
+    evitar que los dos nucleos consuman el ACK del otro.
+    """
     tx_lock.acquire()
     try:
         pos = 0
@@ -98,12 +107,19 @@ def send_packet(packet):
                 pos += n
             else:
                 time.sleep_us(200)
+
+        if expect_ack:
+            ack = read_exact(1, ACK_TIMEOUT_MS)
+            if ack is None:
+                raise OSError('Sin ACK del ESP32: timeout (15 s)')
+            if ack[0] != ACK_BYTE:
+                raise ValueError('ACK inesperado desde ESP32: {}'.format(ack[0]))
     finally:
         tx_lock.release()
 
 
 def core1_worker():
-    global c1_go, c1_done, c1_rows
+    global c1_go, c1_done, c1_rows, c1_error
     while True:
         if not c1_go:
             time.sleep_us(200)
@@ -114,15 +130,21 @@ def core1_worker():
         max_it = c1_max_iter
         transmit = c1_send
         count = 0
-        while y < H:
-            compute_row_viper(pkt1, y, max_it, 8 if USE_PROBE_GPIO else 0)
-            if transmit:
-                send_packet(pkt1)
-            count += 1
-            y += step
-        probe_c1.value(0)
-        c1_rows = count
-        c1_done = True
+        c1_error = None
+        try:
+            while y < H:
+                compute_row_viper(pkt1, y, max_it, 8 if USE_PROBE_GPIO else 0)
+                if transmit:
+                    send_packet(pkt1)
+                count += 1
+                y += step
+        except Exception as err:
+            c1_error = str(err)
+            print('[RP CORE1 ERROR]', c1_error)
+        finally:
+            probe_c1.value(0)
+            c1_rows = count
+            c1_done = True
 
 
 def ensure_core1():
@@ -136,12 +158,13 @@ def ensure_core1():
 
 def run_mode(mode, max_iter, tx_uart=True):
     """Reparte filas entre los 2 nucleos y opcionalmente las envia por UART."""
-    global c1_go, c1_done, c1_row_start, c1_step, c1_max_iter, c1_send, c1_rows
+    global c1_go, c1_done, c1_row_start, c1_step, c1_max_iter, c1_send, c1_rows, c1_error
     if mode not in (1, 2, 3) or not 1 <= max_iter <= MAX_ITER:
         return None
 
     t0 = time.ticks_ms()
     c1_rows = 0
+    c1_error = None
     if mode == 1:
         start, step = 0, 1
     elif mode == 2:
@@ -169,6 +192,9 @@ def run_mode(mode, max_iter, tx_uart=True):
         while not c1_done:
             time.sleep_us(200)
 
+    if c1_error is not None:
+        raise OSError('Fallo del Core 1: {}'.format(c1_error))
+
     elapsed = time.ticks_diff(time.ticks_ms(), t0)
     if tx_uart:
         end_pkt[0] = 0xFF
@@ -179,7 +205,7 @@ def run_mode(mode, max_iter, tx_uart=True):
         end_pkt[5] = (elapsed >> 8) & 255
         end_pkt[6] = elapsed & 255
         end_pkt[7] = end_pkt[2] ^ end_pkt[3] ^ end_pkt[4] ^ end_pkt[5] ^ end_pkt[6]
-        send_packet(end_pkt)
+        send_packet(end_pkt, expect_ack=False)
     print('[RP] modo={} iter={} filas C0={} C1={} tiempo={} ms (incluye UART={})'.format(
         mode, max_iter, rows0, c1_rows, elapsed, tx_uart))
     return elapsed, rows0, c1_rows
@@ -207,7 +233,7 @@ def main():
     ensure_core1()
     while uart.any():
         uart.read()
-    print('[RP] Listo, 320x240, UART0 @ 115200')
+    print('[RP] Listo, 320x240, UART0: {} con ACK/fila'.format(BAUD))
     state = 0
     while True:
         if not uart.any():
@@ -226,9 +252,14 @@ def main():
                     cmd = rest[0]
                     max_it = (rest[1] << 8) | rest[2]
                     if cmd == 0:
-                        send_packet(PING_REPLY)
+                        send_packet(PING_REPLY, expect_ack=False)
                     elif cmd in (1, 2, 3):
-                        run_mode(cmd, max_it)
+                        try:
+                            run_mode(cmd, max_it)
+                        except Exception as err:
+                            print('[RP ERROR]', err)
+                            # No enviamos FIN: la respuesta HTTP del ESP32
+                            # debe fallar y no fingir una imagen completa.
                 state = 0
             else:
                 state = 1 if value == 0xAA else 0
@@ -250,3 +281,6 @@ def autoprueba(max_iter=50):
 
 if __name__ == '__main__':
     main()
+
+
+
