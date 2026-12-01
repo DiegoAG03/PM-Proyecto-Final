@@ -9,23 +9,25 @@ import utime as time
 import micropython
 from machine import UART, Pin
 
-SSID        = 'ESP32 - DAG'
-PASSWORD       = '12345678'
-IP_ADDRESS  = '192.168.1.1'
-W, H             = 640, 480
-UART_BAUD          = 921600
-FRAME_LEN           = W + 5
-MAX_ITER              = 200
-READ_TIMEOUT_MS     = 15000
-ACK_BYTE          = b"\x06"  # Confirma cada paquete completo
-FIN_LEN                = 16  # modo + rp_ms + core0_us + core1_us + XOR
-ESP_STATS_LEN          = 11  # 'ES' + esp_calc_us (4) + esp_job_us (4) + XOR
+SSID       = 'ESP32 - DAG'
+PASSWORD      = '12345678'
+IP_ADDRESS = '192.168.1.1'
+W, H           = 640, 480
+UART_BAUD        = 921600
+FRAME_LEN         = W + 5
+MAX_ITER            = 200
+READ_TIMEOUT_MS   = 15000
+ACK_BYTE          = b"\x06" # Confirma cada paquete completo
+FIN_LEN           = 16      # modo + rp_ms + core0_us + core1_us + XOR
+ESP_STATS_LEN     = 11      # 'ES' + esp_calc_us (4) + esp_job_us (4) + XOR
 
 # Cantidad de pixeles por bloque nativo; entre bloques se atiende UART.
 VIPER_BLOCK_PIXELS = 16
 
 uart = None
 
+# Configura el ESP32 como punto de acceso Wi-Fi con IP fija.
+# Devuelve la interfaz AP que utilizara el servidor HTTP.
 def setup_wifi():
     ap = network.WLAN(network.AP_IF)
     ap.active(False)
@@ -38,12 +40,16 @@ def setup_wifi():
     return ap
 
 
+# Inicializa UART2 del ESP32 para comunicarse con la RP2040.
+# Usa GPIO17 (TX), GPIO16 (RX) y la velocidad definida en UART_BAUD.
 def setup_uart():
     global uart
     uart = UART(2, baudrate=UART_BAUD, tx=Pin(17), rx=Pin(16), rxbuf=4096, txbuf=512, timeout=0)
     print('[UART] ESP32 UART2: {}'.format(UART_BAUD))
 
 
+# Envia todos los bytes al cliente HTTP, incluso si send() es parcial.
+# Genera un error si el cliente deja de aceptar los datos.
 def send_all(client, data):
     view = memoryview(data)
     pos = 0
@@ -54,6 +60,8 @@ def send_all(client, data):
         pos += n
 
 
+# Construye y envia una respuesta HTTP con estado, tipo y longitud.
+# Se utiliza para respuestas cortas como errores, ping y rutas no validas.
 def respond(client, status, content_type, body):
     if isinstance(body, str):
         body = body.encode('utf-8')
@@ -66,6 +74,8 @@ def respond(client, status, content_type, body):
     send_all(client, body)
 
 
+# Entrega el archivo index.html al navegador en bloques de 512 bytes.
+# Evita cargar la pagina HTML completa en la memoria del ESP32.
 def serve_index(client):
     try:
         f = open('index.html', 'rb')
@@ -82,6 +92,8 @@ def serve_index(client):
             send_all(client, chunk)
 
 
+# Lee exactamente count bytes de UART, aun cuando lleguen por partes.
+# Si no llegan antes del timeout, informa el numero de bytes recibidos.
 def read_exact_uart(count, timeout_ms):
     data = bytearray(count)
     pos = 0
@@ -100,6 +112,8 @@ def read_exact_uart(count, timeout_ms):
     return data
 
 
+# Envia una secuencia completa de bytes por UART.
+# Reintenta cuando la escritura es parcial o el transmisor no acepta datos.
 def send_uart_all(data):
     pos = 0
     while pos < len(data):
@@ -110,18 +124,24 @@ def send_uart_all(data):
             time.sleep_ms(1)
 
 
+# Descarta los bytes pendientes del receptor UART antes de otro comando.
+# Solo debe usarse cuando no hay un trabajo anterior aun transmitiendo.
 def flush_uart():
     time.sleep_ms(10)
     while uart.any():
         uart.read()
 
 
+# Crea el comando binario AA 55 + modo + iteraciones + checksum XOR.
+# El ESP32 lo envia a la RP2040 para solicitar el procesamiento.
 def command_packet(cmd, max_iter):
     hi = (max_iter >> 8) & 255
     lo = max_iter & 255
     return bytes((0xAA, 0x55, cmd, hi, lo, cmd ^ hi ^ lo))
 
 
+# Reconoce paquetes de filas (AA 55) y el paquete final (FF FE).
+# Comprueba el checksum XOR antes de entregar los datos al llamador.
 def read_uart_packet(wait_ms=READ_TIMEOUT_MS):
     """Lee 1 fila (645 B) o FIN de 16 B; admite lecturas parciales."""
     prefix = read_exact_uart(2, wait_ms)
@@ -146,6 +166,8 @@ def read_uart_packet(wait_ms=READ_TIMEOUT_MS):
     raise ValueError('UART: encabezado inesperado {}'.format(prefix))
 
 
+# Comprueba que la RP2040 responde a traves de UART.
+# Convierte la respuesta en un pequeno JSON para la ruta /api/ping.
 def serve_ping(client):
     flush_uart()
     send_uart_all(command_packet(0, 0))
@@ -160,6 +182,8 @@ def serve_ping(client):
             '{"status":"ok","device":"RP2040","baud":%d}' % UART_BAUD)
 
 
+# Kernel Viper: calcula Mandelbrot para un intervalo de pixeles de una fila.
+# Escribe iteraciones de 8 bits con aritmetica de punto fijo Q17.14; no atiende UART.
 @micropython.viper
 def compute_esp_block(packet: ptr8, y: int, x_begin: int, x_end: int, max_it: int):
     """Calcula [x_begin, x_end) de una fila con la MISMA Q17.14 que RP2040.
@@ -190,6 +214,8 @@ def compute_esp_block(packet: ptr8, y: int, x_begin: int, x_end: int, max_it: in
         x += 1
 
 
+# Construye una fila del ESP32 usando el kernel Viper en bloques de 16 pixeles.
+# Entre bloques atiende UART mediante on_checkpoint y al final calcula XOR.
 def make_esp_row_packet(packet, y, max_iter, on_checkpoint=None):
     """Arma fila, ejecuta Viper por bloques y deja UART en MicroPython."""
     packet[0] = 0xAA
@@ -218,6 +244,8 @@ def make_esp_row_packet(packet, y, max_iter, on_checkpoint=None):
     return calc_us
 
 
+# Empaqueta tiempos del ESP32 para enviarlos al final del cuerpo HTTP.
+# Formato ES + calculo_us(u32) + trabajo_us(u32) + checksum XOR: 11 bytes.
 def make_esp_stats_packet(esp_compute_us, esp_job_us):
     """Pie HTTP: 'ES', calculo (4), duracion de trabajo (4) y XOR."""
     packet = bytearray(ESP_STATS_LEN)
@@ -237,6 +265,8 @@ def make_esp_stats_packet(esp_compute_us, esp_job_us):
     return packet
 
 
+# Coordina una solicitud completa de Mandelbrot y la transmite por HTTP.
+# En modo distribuido calcula filas locales y retransmite las filas recibidas por UART.
 def serve_rp_mandelbrot(client, mode, max_iter):
     """Un HTTP transmite filas etiquetadas sin almacenar un framebuffer completo.
 
@@ -260,6 +290,8 @@ def serve_rp_mandelbrot(client, mode, max_iter):
     local = bytearray(FRAME_LEN)
     job_start_us = time.ticks_us()
 
+    # Funcion interna: procesa una fila UART o el paquete de finalizacion FIN.
+    # Valida la fila, la envia al navegador y confirma su recepcion mediante ACK.
     def process_one_packet():
         nonlocal rp_count, done_packet
         kind, packet = read_uart_packet()
@@ -283,6 +315,8 @@ def serve_rp_mandelbrot(client, mode, max_iter):
         if rp_count % 40 == 0:
             print('[UART] Filas de RP recibidas y confirmadas:', rp_count)
 
+    # Funcion interna: atiende paquetes UART que esperan en el receptor.
+    # Evita acumular filas mientras el ESP32 calcula sus propios bloques Viper.
     def drain_pending():
         # Se llama durante el calculo ESP: mantener el buffer UART vacio.
         # Puede pasar algun tiempo dentro de la recepcion de una trama completa.
@@ -321,6 +355,8 @@ def serve_rp_mandelbrot(client, mode, max_iter):
     memory_info("Despues de Mandelbrot")
 
 
+# Separa los parametros de una URL HTTP en un diccionario de bytes.
+# Permite recuperar el modo y el limite de iteraciones de la solicitud.
 def parse_query(raw_uri):
     params = {}
     if b'?' not in raw_uri:
@@ -332,6 +368,8 @@ def parse_query(raw_uri):
     return params
 
 
+# Interpreta la peticion GET y selecciona la ruta solicitada.
+# Atiende HTML, favicon, ping, Mandelbrot y errores de solicitud.
 def serve_client(client):
     request = client.recv(1024)
     if not request:
@@ -366,6 +404,8 @@ def serve_client(client):
         respond(client, '404 Not Found', 'text/plain', '404')
 
 
+# Muestra en Thonny la memoria ocupada y libre del heap de MicroPython.
+# El porcentaje corresponde al heap administrado por GC, no a toda la RAM fisica.
 def memory_info(label):
     used = gc.mem_alloc()
     free = gc.mem_free()
@@ -379,6 +419,8 @@ def memory_info(label):
     print('  Uso:     {:.2f}%'.format(usage))
 
 
+# Inicia Wi-Fi, UART y el servidor HTTP; acepta un cliente a la vez.
+# Cierra la conexion de cada cliente y muestra las excepciones de ejecucion.
 def main():
     ap = setup_wifi()
     setup_uart()

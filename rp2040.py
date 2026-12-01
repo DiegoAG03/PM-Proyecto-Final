@@ -27,17 +27,19 @@ tx_lock = _thread.allocate_lock()
 
 # Variables intercambiadas entre el Core 0 y el trabajador persistente del Core 1
 c1_started = False
-c1_go      = False
-c1_done     = True
-c1_step        = 2
-c1_row_start   = 1
-c1_max_iter  = 200
-c1_send     = True
-c1_rows        = 0
-c1_error    = None
-c1_compute_us  = 0  # acumulado de las llamadas del Core 1 (microsegundos)
+c1_go = False
+c1_done = True
+c1_step = 2
+c1_row_start = 1
+c1_max_iter = 200
+c1_send = True
+c1_rows = 0
+c1_error = None
+c1_compute_us = 0  # acumulado de las llamadas del Core 1 (microsegundos)
 
 
+# Kernel Viper: calcula los 640 pixeles de una fila de Mandelbrot.
+# Empaqueta los contadores de iteracion (8 bits) y el checksum XOR de la fila.
 @micropython.viper
 def compute_row(pkt: ptr8, y: int, max_it: int):
     """Calcula una fila con aritmetica de punto fijo Q17.14.
@@ -79,6 +81,8 @@ def compute_row(pkt: ptr8, y: int, max_it: int):
     pkt[4 + 640] = chk & 255
 
 
+# Escribe un valor entero de 32 bits en orden big-endian.
+# Se usa para transmitir los tiempos del trabajo en el paquete FIN.
 def put_u32_be(buffer, index, value):
     """Guarda un entero sin signo de 32 bits en big-endian."""
     buffer[index]     = (value >> 24) & 0xFF
@@ -87,6 +91,8 @@ def put_u32_be(buffer, index, value):
     buffer[index + 3] = value & 0xFF
 
 
+# Transmite un paquete UART de forma exclusiva mediante tx_lock.
+# Mantiene el bloqueo hasta recibir ACK para que ambos nucleos no mezclen paquetes.
 def send_packet(packet, expect_ack=True):
     """Envio UART de UNA trama con control de flujo por ACK.
 
@@ -116,6 +122,8 @@ def send_packet(packet, expect_ack=True):
         tx_lock.release()
 
 
+# Trabajador persistente del nucleo 1 de la RP2040.
+# Espera c1_go, calcula las filas asignadas, las envia y publica resultado/errores.
 def core1_worker():
     global c1_go, c1_done, c1_rows, c1_error, c1_compute_us
     while True:
@@ -149,6 +157,8 @@ def core1_worker():
             c1_done = True
 
 
+# Inicia una sola vez el hilo que ejecuta core1_worker en el segundo nucleo.
+# No crea un nuevo hilo en cada solicitud del navegador.
 def ensure_core1():
     global c1_started
     if not c1_started:
@@ -158,6 +168,8 @@ def ensure_core1():
         time.sleep_ms(30)
 
 
+# Distribuye las filas entre Core 0, Core 1 y, en modo 3, el ESP32.
+# Mide el tiempo RP2040 y envia FIN con tiempos acumulados de ambos nucleos.
 def run_mode(mode, max_iter, tx_uart=True):
     """Reparte filas entre los 2 nucleos y opcionalmente las envia por UART."""
     global c1_go, c1_done, c1_row_start, c1_step, c1_max_iter, c1_send, c1_rows, c1_error, c1_compute_us
@@ -219,6 +231,8 @@ def run_mode(mode, max_iter, tx_uart=True):
     return elapsed, rows0, c1_rows
 
 
+# Recibe n bytes de UART aunque lleguen por fragmentos.
+# Devuelve None si se agota el tiempo; lo usa send_packet para esperar ACK.
 def read_exact(n, timeout_ms=1000):
     buf = bytearray(n)
     i = 0
@@ -237,6 +251,8 @@ def read_exact(n, timeout_ms=1000):
     return buf
 
 
+# Imprime en Thonny el uso del heap compartido de MicroPython en la RP2040.
+# No separa el consumo de RAM del Core 0 y del Core 1.
 def memory_info(label):
     used = gc.mem_alloc()
     free = gc.mem_free()
@@ -250,6 +266,8 @@ def memory_info(label):
     print('  Uso:     {:.2f}%'.format(usage))
 
 
+# Inicia el trabajador del Core 1 y espera comandos UART desde el ESP32.
+# Interpreta modo/iteraciones, atiende ping y ejecuta run_mode().
 def main():
     ensure_core1()
     while uart.any():
