@@ -42,11 +42,11 @@ c1_max_iter = 200
 c1_send = True
 c1_rows = 0
 c1_error = None
-c1_compute_us = 0  # acumulado de las llamadas Viper del Core 1 (microsegundos)
+c1_compute_us = 0  # acumulado de las llamadas del Core 1 (microsegundos)
 
 
 @micropython.viper
-def compute_row_viper(pkt: ptr8, y: int, max_it: int, pin_mask: int):
+def compute_row(pkt: ptr8, y: int, max_it: int, pin_mask: int):
     """Calcula una fila con aritmetica de punto fijo Q17.14.
 
     Ventana: real [-2.2,1.0], imaginario [1.2,-1.2].
@@ -145,7 +145,7 @@ def core1_worker():
         try:
             while y < H:
                 t_calc = time.ticks_us()
-                compute_row_viper(pkt1, y, max_it, 8 if USE_PROBE_GPIO else 0)
+                compute_row(pkt1, y, max_it, 8 if USE_PROBE_GPIO else 0)
                 measured_us += time.ticks_diff(time.ticks_us(), t_calc)
                 if transmit:
                     send_packet(pkt1)
@@ -201,7 +201,7 @@ def run_mode(mode, max_iter, tx_uart=True):
     core0_compute_us = 0
     for y in range(start, H, step):
         t_calc = time.ticks_us()
-        compute_row_viper(pkt0, y, max_iter, 4 if USE_PROBE_GPIO else 0)
+        compute_row(pkt0, y, max_iter, 4 if USE_PROBE_GPIO else 0)
         core0_compute_us += time.ticks_diff(time.ticks_us(), t_calc)
         if tx_uart:
             send_packet(pkt0)
@@ -255,7 +255,7 @@ def main():
     ensure_core1()
     while uart.any():
         uart.read()
-    print('[RP] Listo, {}x{}, UART0: {} con ACK/fila'.format(W, H, BAUD))
+    print('[RP] Listo: {}x{}, UART0: {}'.format(W, H, BAUD))
     state = 0
     while True:
         if not uart.any():
@@ -289,7 +289,3 @@ def main():
 
 if __name__ == '__main__':
     main()
-
-
-
-

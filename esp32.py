@@ -16,11 +16,10 @@ UART_BAUD        = 921600
 FRAME_LEN         = W + 5
 MAX_ITER            = 200
 READ_TIMEOUT_MS   = 15000
-ACK_BYTE          = b"\x06"  # Confirma cada paquete completo
-FIN_LEN           = 16         # modo + rp_ms + core0_us + core1_us + XOR
-ESP_STATS_LEN     = 7          # 'ES' + esp_us (4) + XOR
+ACK_BYTE          = b"\x06" # Confirma cada paquete completo
+FIN_LEN           = 16      # modo + rp_ms + core0_us + core1_us + XOR
+ESP_STATS_LEN     = 7       # 'ES' + esp_us (4) + XOR
 
-# Viper es el unico metodo de calculo local.
 # Cantidad de pixeles por bloque nativo; entre bloques se atiende UART.
 VIPER_BLOCK_PIXELS = 16
 
@@ -41,7 +40,7 @@ def setup_wifi():
 def setup_uart():
     global uart
     uart = UART(2, baudrate=UART_BAUD, tx=Pin(17), rx=Pin(16), rxbuf=4096, txbuf=512, timeout=0)
-    print('[UART] ESP32 UART2 {}, TX17 RX16, protocolo ACK/fila'.format(UART_BAUD))
+    print('[UART] ESP32 UART2: {}'.format(UART_BAUD))
 
 
 def send_all(client, data):
@@ -161,7 +160,7 @@ def serve_ping(client):
 
 
 @micropython.viper
-def compute_esp_block_viper(packet: ptr8, y: int, x_begin: int, x_end: int, max_it: int):
+def compute_esp_block(packet: ptr8, y: int, x_begin: int, x_end: int, max_it: int):
     """Calcula [x_begin, x_end) de una fila con la MISMA Q17.14 que RP2040.
 
     No hace llamadas a sockets ni UART. El buffer packet es un bytearray de
@@ -190,7 +189,7 @@ def compute_esp_block_viper(packet: ptr8, y: int, x_begin: int, x_end: int, max_
         x += 1
 
 
-def make_esp_row_packet_viper(packet, y, max_iter, on_checkpoint=None):
+def make_esp_row_packet(packet, y, max_iter, on_checkpoint=None):
     """Arma fila, ejecuta Viper por bloques y deja UART en MicroPython."""
     packet[0] = 0xAA
     packet[1] = 0x55
@@ -204,7 +203,7 @@ def make_esp_row_packet_viper(packet, y, max_iter, on_checkpoint=None):
         if limit > W:
             limit = W
         t_calc = time.ticks_us()
-        compute_esp_block_viper(packet, y, x, limit, max_iter)
+        compute_esp_block(packet, y, x, limit, max_iter)
         calc_us += time.ticks_diff(time.ticks_us(), t_calc)
         x = limit
         if on_checkpoint is not None:
@@ -288,12 +287,10 @@ def serve_rp_mandelbrot(client, mode, max_iter):
             if done_packet is not None:
                 break
 
-    print('[JOB] Inicio: modo={}, max_iter={}, baud={}'.format(mode, max_iter, UART_BAUD))
+    print('Inicio: modo={}, max_iter={}, baud={}'.format(mode, max_iter, UART_BAUD))
     if mode == 3:
         for y in range(2, H, 3):
-            esp_compute_us += make_esp_row_packet_viper(
-                local, y, max_iter, drain_pending
-            )
+            esp_compute_us += make_esp_row_packet(local, y, max_iter, drain_pending)
             if seen[y]:
                 raise ValueError('Fila del ESP32 duplicada')
             seen[y] = 1
@@ -368,7 +365,6 @@ def main():
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((ap.ifconfig()[0], 80))
     srv.listen(2)
-    print('[WEB] Abrir http://192.168.1.1/')
     try:
         while True:
             client, address = srv.accept()
@@ -389,6 +385,5 @@ def main():
 
 if __name__ == '__main__':
     main()
-
 
 
