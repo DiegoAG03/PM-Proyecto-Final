@@ -2,23 +2,24 @@
 ESP32 - Servidor web y puente UART para Mandelbrot.
 """
 
+import gc
 import network
 import usocket as socket
 import utime as time
 import micropython
 from machine import UART, Pin
 
-SSID       = 'ESP32 - DAG'
-PASSWORD      = '12345678'
-IP_ADDRESS = '192.168.1.1'
-W, H           = 640, 480
-UART_BAUD        = 921600
-FRAME_LEN         = W + 5
-MAX_ITER            = 200
-READ_TIMEOUT_MS   = 15000
-ACK_BYTE          = b"\x06" # Confirma cada paquete completo
-FIN_LEN           = 16      # modo + rp_ms + core0_us + core1_us + XOR
-ESP_STATS_LEN     = 11      # 'ES' + esp_calc_us (4) + esp_job_us (4) + XOR
+SSID        = 'ESP32 - DAG'
+PASSWORD       = '12345678'
+IP_ADDRESS  = '192.168.1.1'
+W, H             = 640, 480
+UART_BAUD          = 921600
+FRAME_LEN           = W + 5
+MAX_ITER              = 200
+READ_TIMEOUT_MS     = 15000
+ACK_BYTE          = b"\x06"  # Confirma cada paquete completo
+FIN_LEN                = 16  # modo + rp_ms + core0_us + core1_us + XOR
+ESP_STATS_LEN          = 11  # 'ES' + esp_calc_us (4) + esp_job_us (4) + XOR
 
 # Cantidad de pixeles por bloque nativo; entre bloques se atiende UART.
 VIPER_BLOCK_PIXELS = 16
@@ -244,6 +245,7 @@ def serve_rp_mandelbrot(client, mode, max_iter):
     """
     # La respuesta HTTP se delimita por el cierre de conexion (sin Content-Length).
     # No usar esta ruta como RPC concurrente: el servidor queda ocupado hasta el fin.
+    memory_info("Antes de Mandelbrot")
     flush_uart()
     send_uart_all(command_packet(mode, max_iter))
     send_all(client, b'HTTP/1.1 200 OK\r\n'
@@ -316,6 +318,7 @@ def serve_rp_mandelbrot(client, mode, max_iter):
     print('[OK] modo={} iter={} RP={} ESP={} rp_ms={} esp_calc_ms={:.2f} esp_job_ms={:.2f}'.format(
         mode, max_iter, rp_count, esp_count, rp_ms,
         esp_compute_us / 1000, esp_job_us / 1000))
+    memory_info("Despues de Mandelbrot")
 
 
 def parse_query(raw_uri):
@@ -361,6 +364,19 @@ def serve_client(client):
         serve_rp_mandelbrot(client, mode, max_it)
     else:
         respond(client, '404 Not Found', 'text/plain', '404')
+
+
+def memory_info(label):
+    used = gc.mem_alloc()
+    free = gc.mem_free()
+    total = used + free
+
+    usage = (used * 100 / total) if total else 0
+
+    print('[ESP32 RAM] {}'.format(label))
+    print('  Ocupada: {} bytes'.format(used))
+    print('  Libre:   {} bytes'.format(free))
+    print('  Uso:     {:.2f}%'.format(usage))
 
 
 def main():

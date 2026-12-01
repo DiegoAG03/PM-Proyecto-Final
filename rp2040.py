@@ -27,15 +27,15 @@ tx_lock = _thread.allocate_lock()
 
 # Variables intercambiadas entre el Core 0 y el trabajador persistente del Core 1
 c1_started = False
-c1_go = False
-c1_done = True
-c1_step = 2
-c1_row_start = 1
-c1_max_iter = 200
-c1_send = True
-c1_rows = 0
-c1_error = None
-c1_compute_us = 0  # acumulado de las llamadas del Core 1 (microsegundos)
+c1_go      = False
+c1_done     = True
+c1_step        = 2
+c1_row_start   = 1
+c1_max_iter  = 200
+c1_send     = True
+c1_rows        = 0
+c1_error    = None
+c1_compute_us  = 0  # acumulado de las llamadas del Core 1 (microsegundos)
 
 
 @micropython.viper
@@ -237,6 +237,19 @@ def read_exact(n, timeout_ms=1000):
     return buf
 
 
+def memory_info(label):
+    used = gc.mem_alloc()
+    free = gc.mem_free()
+    total = used + free
+
+    usage = (used * 100 / total) if total else 0
+
+    print('[RP2040 RAM] {}'.format(label))
+    print('  Ocupada: {} bytes'.format(used))
+    print('  Libre:   {} bytes'.format(free))
+    print('  Uso:     {:.2f}%'.format(usage))
+
+
 def main():
     ensure_core1()
     while uart.any():
@@ -263,7 +276,9 @@ def main():
                         send_packet(PING_REPLY, expect_ack=False)
                     elif cmd in (1, 2, 3):
                         try:
+                            memory_info("Antes de Mandelbrot")
                             run_mode(cmd, max_it)
+                            memory_info("Despues de Mandelbrot")
                         except Exception as err:
                             print('[RP ERROR]', err)
                             # No enviamos FIN: la respuesta HTTP del ESP32
