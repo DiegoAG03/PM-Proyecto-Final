@@ -289,9 +289,9 @@
           </dl>
           <div class="totals">
             <div class="total-item">RP2040 (cálculo + UART + esperas): <strong id="timeRp2040">—</strong></div>
-            <div class="total-item"><span id="result" role="status" aria-live="polite">time_web (HTTP + Canvas): —</span></div>
+            <div class="total-item"><span id="result" role="status" aria-live="polite">Página Web (HTTP + Canvas): —</span></div>
           </div>
-          <p class="metrics-note">El cálculo de los trabajadores se superpone; sus tiempos no deben sumarse.</p>
+          <p class="metrics-note">Porcentaje = tiempo en cálculo Viper / tiempo total del trabajo en cada microcontrolador. No equivale a utilización real de CPU; los tiempos se superponen.</p>
         </section>
       </section>
 
@@ -340,6 +340,24 @@
       var timeEsp32 = document.getElementById('timeEsp32');
       var timeRp2040 = document.getElementById('timeRp2040');
 
+      // Proporción del tiempo de trabajo dedicada al cálculo Viper.
+      // No equivale a porcentaje de ocupación real de CPU.
+      function core0_perf(core0Us, rpMs) {
+        return rpMs > 0 ? 100 * core0Us / (rpMs * 1000) : 0;
+      }
+
+      function core1_perf(core1Us, rpMs) {
+        return rpMs > 0 ? 100 * core1Us / (rpMs * 1000) : 0;
+      }
+
+      function esp32_perf(espUs, espJobUs) {
+        return espJobUs > 0 ? 100 * espUs / espJobUs : 0;
+      }
+
+      function formatComputeMetric(timeUs, pct) {
+        return (timeUs / 1000).toFixed(2) + ' ms (' + pct.toFixed(1) + '%)';
+      }
+
       function resetMetrics() {
         timeCore0.textContent = '—';
         timeCore1.textContent = '—';
@@ -374,7 +392,7 @@
       }
 
 
-      // Cuerpo HTTP: H tramas de fila + FIN de 16 B + telemetria ESP de 7 B.
+      // Cuerpo HTTP: H tramas de fila + FIN de 16 B + telemetria ESP de 11 B.
       // Cada fila es: AA 55 ROW_H ROW_L ITER[640] CHECKSUM_XOR.
       // El orden de llegada es arbitrario (en modo paralelo).
       async function requestMandelbrot(maxIter, mode) {
@@ -385,7 +403,7 @@
         var calculateButton = form.querySelector('.btnCalc');
         calculateButton.disabled = true;
         var result = document.getElementById('result');
-        result.textContent = 'time_web (HTTP + Canvas): calculando...';
+        result.textContent = 'Página Web (HTTP + Canvas): —';
         resetMetrics();
         status.textContent = 'Solicitando filas a la RP2040 (modo ' + mode + ')...';
         var start = performance.now();
@@ -398,8 +416,8 @@
           var width = canvas.width, height = canvas.height;
           var frameLength = width + 5;  // 645 para 640 pixeles
           var finLength = 16;
-          var espStatsLength = 7;
-          var expected = height * frameLength + finLength + espStatsLength; // 309623
+          var espStatsLength = 11;
+          var expected = height * frameLength + finLength + espStatsLength; // 309627
           var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
           if (bytes.length !== expected) {
             throw new Error('Trama incompleta: ' + bytes.length + '/' + expected + ' bytes');
@@ -461,14 +479,17 @@
             throw new Error('Checksum de tiempos ESP32 incorrecto');
           }
           var espUs = view.getUint32(espOffset + 2, false);
+          var espJobUs = view.getUint32(espOffset + 6, false);
 
           context.putImageData(image, 0, 0);
           var totalMs = Math.round(performance.now() - start);
-          timeCore0.textContent = (core0Us / 1000).toFixed(2) + ' ms';
-          timeCore1.textContent = (core1Us / 1000).toFixed(2) + ' ms';
-          timeEsp32.textContent = (espUs / 1000).toFixed(2) + ' ms';
+          timeCore0.textContent = formatComputeMetric(core0Us, core0_perf(core0Us, rpMs));
+          timeCore1.textContent = mode === 'sequential'
+            ? '—' : formatComputeMetric(core1Us, core1_perf(core1Us, rpMs));
+          timeEsp32.textContent = mode === 'distributed'
+            ? formatComputeMetric(espUs, esp32_perf(espUs, espJobUs)) : '—';
           timeRp2040.textContent = rpMs + ' ms';
-          result.textContent = 'time_web (HTTP + Canvas): ' + totalMs + ' ms';
+          result.textContent = 'Página Web (HTTP + Canvas): ' + totalMs + ' ms';
           status.textContent = 'Imagen REAL recibida: ' + width + ' × ' + height + ', ' + height +
             ' filas verificadas; RP2040: ' + rpRows + ' filas; ESP32: ' + espRows +
             ' filas. Modo: ' + mode + ', límite: ' + maxIter + '.';

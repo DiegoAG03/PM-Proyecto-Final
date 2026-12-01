@@ -15,14 +15,7 @@ ACK_BYTE           = 0x06  # ACK del ESP32 al recibir cada fila
 ACK_TIMEOUT_MS    = 15000
 FRAME_LEN = 2 + 2 + W + 1  # 645 bytes a 640x480
 
-# UART0 RP2040 GPIO0 TX -> ESP32 GPIO16 RX;
-# UART0 RP2040 GPIO1 RX <- ESP32 GPIO17 TX.
 uart = UART(0, baudrate=BAUD, tx=Pin(0), rx=Pin(1), txbuf=2048, rxbuf=512, timeout=0)
-
-# GPIO2/3 opcionales para el analizador logico; inicialmente deshabilitados.
-USE_PROBE_GPIO = False
-probe_c0 = Pin(2, Pin.OUT, value=0)
-probe_c1 = Pin(3, Pin.OUT, value=0)
 
 pkt0 = bytearray(FRAME_LEN)
 pkt1 = bytearray(FRAME_LEN)
@@ -46,16 +39,13 @@ c1_compute_us = 0  # acumulado de las llamadas del Core 1 (microsegundos)
 
 
 @micropython.viper
-def compute_row(pkt: ptr8, y: int, max_it: int, pin_mask: int):
+def compute_row(pkt: ptr8, y: int, max_it: int):
     """Calcula una fila con aritmetica de punto fijo Q17.14.
 
     Ventana: real [-2.2,1.0], imaginario [1.2,-1.2].
     NOTA: la cuantizacion puede generar ligeras diferencias respecto a float.
     """
-    # GPIO_OUT_XOR = SIO_BASE (0xD0000000) + 0x1C.
-    # Se conserva de la version original, pero normalmente pin_mask=0.
-    base = 0x0D000000
-    sio = ptr32(base << 4)
+
     pkt[0] = 0xAA
     pkt[1] = 0x55
     row_hi = (y >> 8) & 255
@@ -67,8 +57,6 @@ def compute_row(pkt: ptr8, y: int, max_it: int, pin_mask: int):
     ci = 19661 - (y * 39322) // (480 - 1)
     x = 0
     while x < 640:
-        if pin_mask:
-            sio[7] = pin_mask
         cr = -36045 + (x * 52429) // (640 - 1)
         zr = 0
         zi = 0
@@ -145,7 +133,7 @@ def core1_worker():
         try:
             while y < H:
                 t_calc = time.ticks_us()
-                compute_row(pkt1, y, max_it, 8 if USE_PROBE_GPIO else 0)
+                compute_row(pkt1, y, max_it)
                 measured_us += time.ticks_diff(time.ticks_us(), t_calc)
                 if transmit:
                     send_packet(pkt1)
@@ -155,7 +143,6 @@ def core1_worker():
             c1_error = str(err)
             print('[RP CORE1 ERROR]', c1_error)
         finally:
-            probe_c1.value(0)
             c1_compute_us = measured_us
             c1_rows = count
             # Publicar done al FINAL: Core 0 ya puede leer ambas métricas.
@@ -201,12 +188,11 @@ def run_mode(mode, max_iter, tx_uart=True):
     core0_compute_us = 0
     for y in range(start, H, step):
         t_calc = time.ticks_us()
-        compute_row(pkt0, y, max_iter, 4 if USE_PROBE_GPIO else 0)
+        compute_row(pkt0, y, max_iter)
         core0_compute_us += time.ticks_diff(time.ticks_us(), t_calc)
         if tx_uart:
             send_packet(pkt0)
         rows0 += 1
-    probe_c0.value(0)
     if mode != 1:
         while not c1_done:
             time.sleep_us(200)

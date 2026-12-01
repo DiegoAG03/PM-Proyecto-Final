@@ -18,7 +18,7 @@ MAX_ITER            = 200
 READ_TIMEOUT_MS   = 15000
 ACK_BYTE          = b"\x06" # Confirma cada paquete completo
 FIN_LEN           = 16      # modo + rp_ms + core0_us + core1_us + XOR
-ESP_STATS_LEN     = 7       # 'ES' + esp_us (4) + XOR
+ESP_STATS_LEN     = 11      # 'ES' + esp_calc_us (4) + esp_job_us (4) + XOR
 
 # Cantidad de pixeles por bloque nativo; entre bloques se atiende UART.
 VIPER_BLOCK_PIXELS = 16
@@ -217,14 +217,18 @@ def make_esp_row_packet(packet, y, max_iter, on_checkpoint=None):
     return calc_us
 
 
-def make_esp_stats_packet(esp_compute_us):
-    """Pie HTTP: 'ES', 4 bytes big-endian, XOR. No viaja por UART."""
+def make_esp_stats_packet(esp_compute_us, esp_job_us):
+    """Pie HTTP: 'ES', calculo (4), duracion de trabajo (4) y XOR."""
     packet = bytearray(ESP_STATS_LEN)
     packet[0:2] = b'ES'
     packet[2] = (esp_compute_us >> 24) & 0xFF
     packet[3] = (esp_compute_us >> 16) & 0xFF
     packet[4] = (esp_compute_us >> 8) & 0xFF
     packet[5] = esp_compute_us & 0xFF
+    packet[6] = (esp_job_us >> 24) & 0xFF
+    packet[7] = (esp_job_us >> 16) & 0xFF
+    packet[8] = (esp_job_us >> 8) & 0xFF
+    packet[9] = esp_job_us & 0xFF
     check = 0
     for value in packet[:-1]:
         check ^= value
@@ -235,7 +239,7 @@ def make_esp_stats_packet(esp_compute_us):
 def serve_rp_mandelbrot(client, mode, max_iter):
     """Un HTTP transmite filas etiquetadas sin almacenar un framebuffer completo.
 
-    Cuerpo binario: H tramas (W+5 bytes) + FIN (16) + ES (7).
+    Cuerpo binario: H tramas (W+5 bytes) + FIN (16) + ES (11).
     En paralelo, el orden de filas puede ser diferente al orden de imagen.
     """
     # La respuesta HTTP se delimita por el cierre de conexion (sin Content-Length).
@@ -252,7 +256,7 @@ def serve_rp_mandelbrot(client, mode, max_iter):
     esp_compute_us = 0
     done_packet = None
     local = bytearray(FRAME_LEN)
-    start = time.ticks_ms()
+    job_start_us = time.ticks_us()
 
     def process_one_packet():
         nonlocal rp_count, done_packet
@@ -306,11 +310,12 @@ def serve_rp_mandelbrot(client, mode, max_iter):
             rp_count, esp_count, rp_count + esp_count, H))
     # El paquete FIN UART se reenvia intacto y despues anadimos telemetria ESP.
     send_all(client, done_packet)
-    send_all(client, make_esp_stats_packet(esp_compute_us))
+    esp_job_us = time.ticks_diff(time.ticks_us(), job_start_us)
+    send_all(client, make_esp_stats_packet(esp_compute_us, esp_job_us))
     rp_ms = (done_packet[3] << 24) | (done_packet[4] << 16) | (done_packet[5] << 8) | done_packet[6]
-    print('[OK] modo={} iter={} RP={} ESP={} rp_ms={} esp_calc_ms={:.2f} total_esp_ms={}'.format(
+    print('[OK] modo={} iter={} RP={} ESP={} rp_ms={} esp_calc_ms={:.2f} esp_job_ms={:.2f}'.format(
         mode, max_iter, rp_count, esp_count, rp_ms,
-        esp_compute_us / 1000, time.ticks_diff(time.ticks_ms(), start)))
+        esp_compute_us / 1000, esp_job_us / 1000))
 
 
 def parse_query(raw_uri):
@@ -385,5 +390,3 @@ def main():
 
 if __name__ == '__main__':
     main()
-
-
