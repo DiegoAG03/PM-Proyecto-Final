@@ -289,9 +289,9 @@
           </dl>
           <div class="totals">
             <div class="total-item">RP2040 (cálculo + UART + esperas): <strong id="timeRp2040">—</strong></div>
-            <div class="total-item"><span id="result" role="status" aria-live="polite">time_web (HTTP + Canvas): —</span></div>
+            <div class="total-item"><span id="result" role="status" aria-live="polite">Página web (HTTP + Canvas): —</span></div>
           </div>
-          <p class="metrics-note">Porcentaje = tiempo en cálculo Viper / tiempo total del trabajo en cada microcontrolador. No equivale a utilización real de CPU; los tiempos se superponen.</p>
+          <p class="metrics-note">Porcentaje = Tiempo en cálculo / Tiempo total del trabajo</p>
         </section>
       </section>
 
@@ -403,7 +403,7 @@
         var calculateButton = form.querySelector('.btnCalc');
         calculateButton.disabled = true;
         var result = document.getElementById('result');
-        result.textContent = 'time_web (HTTP + Canvas): calculando...';
+        result.textContent = 'Página web (HTTP + Canvas): —';
         resetMetrics();
         status.textContent = 'Solicitando filas a la RP2040 (modo ' + mode + ')...';
         var start = performance.now();
@@ -489,7 +489,7 @@
           timeEsp32.textContent = mode === 'distributed'
             ? formatComputeMetric(espUs, esp32_perf(espUs, espJobUs)) : '—';
           timeRp2040.textContent = rpMs + ' ms';
-          result.textContent = 'time_web (HTTP + Canvas): ' + totalMs + ' ms';
+          result.textContent = 'Página web (HTTP + Canvas): ' + totalMs + ' ms';
           status.textContent = 'Imagen REAL recibida: ' + width + ' × ' + height + ', ' + height +
             ' filas verificadas; RP2040: ' + rpRows + ' filas; ESP32: ' + espRows +
             ' filas. Modo: ' + mode + ', límite: ' + maxIter + '.';
@@ -517,3 +517,5 @@
   </script>
 </body>
 </html>
+
+
